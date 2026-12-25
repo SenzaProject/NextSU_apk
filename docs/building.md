@@ -5,8 +5,10 @@ This repository builds in four independent pieces:
 | Piece | Command | Requirements |
 | --- | --- | --- |
 | Host userspace + tests | `make test` | C compiler, `make`, zlib, Python 3 |
+| Host boot-image patcher | `make patcher` | C compiler, `make`, zlib |
+| Boot loader init (arm64) | `make loader` / `./scripts/build-loader.sh` | Android NDK r27+ (clang) |
 | Android arm64 userspace | `./scripts/build-userspace-android.sh` | Android NDK r27+ (clang), host `make`/`ar` fallback |
-| Manager APK | `./scripts/build-manager.sh` | JDK, Android SDK (`android.jar`, `aapt2`, `zipalign`, `apksigner`, `d8.jar`), NDK |
+| Manager APK | `./scripts/build-manager.sh` | JDK, Android SDK (`android.jar`, `aapt2`, `zipalign`, `apksigner`, `d8.jar`), NDK (zlib is in the NDK sysroot) |
 | Kernel module | `./scripts/build-module.sh` or in-tree | Prepared arm64 Linux 5.10–6.18 source tree and LLVM toolchain (`LLVM=1`) |
 | Android kernel matrix | `./scripts/build-android-kernel.sh` | Kernel build tools (`bc`, `bison`, `flex`, `libelf-dev`, `libssl-dev`, Clang/LLD, `xz-utils`) and network access for `--fetch`; builds all nine ACK targets |
 
@@ -14,7 +16,9 @@ This repository builds in four independent pieces:
 
 ```sh
 make            # libnextsu (static+shared), nextsu, nextsud under userspace/*/build/
-make test       # builds and runs the host test suite
+make test       # builds userspace, patcher and loader tests and runs all host suites
+make patcher    # host patcher library + CLI under patcher/build/
+make loader     # arm64 freestanding loader init (requires the NDK)
 make clean
 ```
 
@@ -23,6 +27,8 @@ The top-level `Makefile` wraps the component Makefiles. Outputs:
 * `userspace/libnextsu/build/libnextsu.a`, `libnextsu.so`
 * `userspace/nextsu/build/nextsu`
 * `userspace/nextsud/build/nextsud`
+* `patcher/build/libnextsu_patch.a`, `patcher/build/nextsu-boot-patch`
+* `loader/build-android/nextsu-init` (after `make loader`)
 
 If the repository lives on a `noexec` mount (common for Android shared
 storage/Termux), `userspace/tests/run_tests.sh` copies test executables to a
@@ -51,6 +57,77 @@ a host `clang --target=aarch64-linux-android28` wrapper with a generated
 resource directory pointing at the NDK's arm64 `compiler-rt` builtins. In
 that case `HOST_CLANG=/path/to/clang` can select the compiler.
 
+## Build the boot loader init
+
+The loader is a small freestanding AArch64 program (`loader/nextsu_init.c`)
+that replaces `/init` in a patched ramdisk. It has no libc or dynamic
+dependencies: it uses raw Linux syscalls to open `/nextsu/nextsu.ko`, call
+`finit_module()`, write `/nextsu/loader.status` and `/dev/kmsg`, and then
+`execve()` the preserved original init (`/init.nextsu.orig`, falling back to
+`/init.orig`) with the original argv and environment. Module loading is
+best-effort so the device still boots if the module is missing or rejected.
+
+```sh
+export ANDROID_NDK_HOME=/path/to/android-ndk
+./scripts/build-loader.sh --out loader/build-android/nextsu-init
+# or: make loader
+```
+
+`scripts/build-loader.sh` compiles with the NDK clang using
+`-static -nostdlib -fno-pie -ffreestanding -Os`, a 16 KB max page size and no
+build-id, then checks with `readelf`/`llvm-readelf` that the result is
+AArch64 with no `PT_INTERP`. Host tests compile the same source for x86_64
+with path overrides (`loader/tests/test_loader.sh`, included in `make test`).
+
+## Build the boot image patcher
+
+`patcher/` contains a clean-room boot image patcher library and CLI with no
+external `mkbootimg`, `unpack_bootimg` or `lz4` tools. It is built with only a
+C compiler, `make` and zlib:
+
+```sh
+make patcher
+make -C patcher test
+```
+
+Outputs: `patcher/build/libnextsu_patch.a` and
+`patcher/build/nextsu-boot-patch`. Features:
+
+* parse and repack Android boot image headers **v0–v4** and `init_boot.img`,
+  preserving kernel, second stage, recovery DTBO and DTB payloads, updating
+  page alignment and offsets, recalculating the legacy SHA-1 `id` for v0–v2,
+  and stripping v4 boot signatures (with a warning);
+* unpack/repack ramdisks compressed with gzip (zlib), LZ4 legacy framing, or
+  stored as uncompressed newc/crc cpio;
+* KMI detection from the kernel version string inside the image (including
+  gzip/LZ4-legacy compressed kernels), from a `/proc/version` hint string for
+  `init_boot.img`, or from an explicit target; map the Linux series to the
+  nine `scripts/android-kernel-targets.txt` names;
+* reject unsupported or inconsistent targets (for example a 6.1 module for a
+  6.12 image), validate that the loader is a static AArch64 ELF without
+  `PT_INTERP` and the module is a relocatable AArch64 ELF, and refuse
+  in-place output paths;
+* inject the loader as `/init`, preserve the original init as
+  `/init.nextsu.orig`, and install the module as `/nextsu/nextsu.ko`.
+  Re-patching keeps the preserved original init and refreshes only the loader
+  and module.
+
+Host CLI:
+
+```sh
+patcher/build/nextsu-boot-patch targets
+patcher/build/nextsu-boot-patch inspect [--hint-release STR] IMAGE
+patcher/build/nextsu-boot-patch patch \
+  --loader loader/build-android/nextsu-init \
+  --module dist/kernels/nextsu-android16-6.12.ko \
+  [--target android16-6.12] [--hint-release STR] INPUT OUTPUT
+```
+
+`inspect` and `patch` print `key=value` lines (header version, sizes, ramdisk
+format, detected KMI, warnings, target). The same library is cross-compiled
+into `libnextsu_jni.so` for the manager's Install screen. `patcher/build/` is
+ignored by git.
+
 ## Build the manager APK
 
 The app uses plain Java + JNI with no Gradle or AndroidX. Required tools:
@@ -60,7 +137,8 @@ The app uses plain Java + JNI with no Gradle or AndroidX. Required tools:
   when available). Set `ANDROID_JAR` if auto-discovery fails;
 * `aapt2`, `zipalign`, `apksigner` (from SDK build-tools or `PATH`);
 * D8/R8 jar (`build-tools/*/lib/d8.jar`) — set `D8_JAR` or `R8_JAR`;
-* Android NDK r27+ for the JNI library (`ANDROID_NDK_HOME`).
+* Android NDK r27+ for the JNI library, loader and zlib
+  (`ANDROID_NDK_HOME`).
 
 ```sh
 export ANDROID_HOME=/path/to/android-sdk
@@ -71,26 +149,46 @@ export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018
 ./scripts/build-manager.sh
 ```
 
-Environment overrides: `NEXTSU_MANAGER_BUILD`, `NEXTSU_MANAGER_OUT`,
-`NEXTSU_KEYSTORE`, `NEXTSU_KEYSTORE_PASS`, `NEXTSU_KEY_ALIAS`;
-`HOST_CLANG` selects the host compiler when the toolchain fallback is used.
+Environment overrides:
+
+* `NEXTSU_MANAGER_BUILD`, `NEXTSU_MANAGER_OUT`;
+* `NEXTSU_KEYSTORE`, `NEXTSU_KEYSTORE_PASS`, `NEXTSU_KEY_ALIAS`;
+* `NEXTSU_MODULE_DIR` — directory containing `nextsu-<target>.ko` files to
+  bundle as APK assets under `assets/kernels/` (default: `dist/kernels`);
+  missing modules are skipped with a warning, and if none are found the APK
+  still builds without bundled modules;
+* `NEXTSU_LOADER_BIN` — use a prebuilt loader ELF instead of building one
+  with the NDK (default: `$BUILD/loader/nextsu-init`);
+* `HOST_CLANG` selects the host compiler when the toolchain fallback is used.
 
 Output: `manager/build/NextSU-manager-0.1.0.apk` plus
 `manager/build/manager-cert.sha256`.
 
 The script:
 
-1. builds `lib/arm64-v8a/libnextsu_jni.so` (compiling `nextsu_jni.c` and
-   `libnextsu`'s `nextsu_client.c`);
-2. compiles resources with `aapt2` and links with the manifest;
-3. compiles Java, dexes with D8 (`--min-api 28`), zips the dex/native lib
-   into the aligned base APK;
-4. generates a development keystore on first use (`manager/keys/manager.p12`,
+1. builds the arm64 loader init with `scripts/build-loader.sh` (unless
+   `NEXTSU_LOADER_BIN` is set) into `$BUILD/loader/nextsu-init`;
+2. builds `lib/arm64-v8a/libnextsu_jni.so` from `nextsu_jni.c`,
+   `libnextsu`'s `nextsu_client.c`, the `patcher/*.c` sources (with
+   `-I patcher`) and `-lz`;
+3. compiles resources with `aapt2` and links with the manifest;
+4. compiles Java, dexes with D8 (`--min-api 28`), stages classes.dex, the JNI
+   library, `assets/loader/nextsu-init` and the available
+   `assets/kernels/nextsu-<target>.ko` modules, then packages the APK;
+5. generates a development keystore on first use (`manager/keys/manager.p12`,
    ignored by git) unless `NEXTSU_KEYSTORE` points at an existing one;
-5. signs with APK Signature Scheme **v2 only** (`v1`/`v3` disabled) via
+6. signs with APK Signature Scheme **v2 only** (`v1`/`v3` disabled) via
    `apksigner`;
-6. recomputes the first-signer certificate SHA-256 using
+7. recomputes the first-signer certificate SHA-256 using
    `tools/cert-sha256.sh` and cross-checks it against `apksigner verify`.
+
+The certificate pin depends only on the signing key, not on the bundled
+modules. For a full local build with on-device patching support, build the
+target modules with your pin first (`scripts/build-android-kernel.sh --out
+dist/kernels`), then run `scripts/build-manager.sh` with the same keystore so
+all nine modules and the loader are bundled. CI does this in the reverse
+order: it extracts the pin from the keystore first, builds every kernel module
+with that pin, then builds the APK with the resulting modules.
 
 > **Note on `aapt2` versions:** some distro `aapt2` builds (for example
 > `2.19-debian`) fail to link against newer API 34/35 `android.jar` resource
@@ -285,19 +383,29 @@ Selecting `NEXTSU` selects `KPROBES`, `KALLSYMS` and `KALLSYMS_ALL`. See
 `.github/workflows/ci.yml` runs on pushes to `main`/`master`, pull requests
 and `workflow_dispatch`:
 
-* `host-tests` — host `make test` on Ubuntu;
-* `android-build` — Android arm64 userspace build using the Android NDK, then
-  manager APK build (throwaway generated keystore unless repository secrets
-  supply one) and certificate-pin export;
-* `plan-kernels` + `kernel-targets` — one matrix job per entry in
-  `scripts/android-kernel-targets.txt`; each downloads its ACK branch from
-  `android.googlesource.com`, runs `scripts/build-android-kernel.sh --fetch`
-  with the run's manager pin, verifies the embedded package/pin and uploads
-  `nextsu-<target>.ko`;
+* `host-tests` — host `make test` on Ubuntu, which now includes userspace,
+  patcher (including synthetic boot-image CLI patch tests) and loader tests;
+* `prepare-signing` — selects the release keystore from repository secrets or
+  generates a throwaway development keystore, exports its certificate SHA-256
+  as the run's `cert_pin`, and uploads the development keystore as a
+  short-lived artifact (`dev-signing`) when no release secret is configured;
+* `plan-kernels` — builds the ACK matrix JSON from
+  `scripts/android-kernel-targets.txt`;
+* `android-build` — builds Android arm64 `nextsu`, `nextsud`, `libnextsu.a`;
+* `kernel-targets` — one matrix job per ACK target; each downloads its
+  branch from `android.googlesource.com`, runs
+  `scripts/build-android-kernel.sh --fetch` with the run's `cert_pin`,
+  verifies the embedded package/pin and uploads `nextsu-<target>.ko`;
+* `manager-apk` — downloads all kernel modules and (if used) the development
+  keystore, builds the manager APK with `NEXTSU_MODULE_DIR` pointing at the
+  downloaded modules, and verifies that the APK certificate pin matches
+  `cert_pin`, contains `assets/loader/nextsu-init`, and includes every
+  `assets/kernels/nextsu-<target>.ko` byte-for-byte;
 * `publish-release` — on a push to `main`/`master` (or manual dispatch) after
   all jobs pass, deletes/recreates the rolling `latest` prerelease and uploads
-  the APK, arm64 binaries, all nine `.ko` files and `SHA256SUMS` using the
-  built-in `GITHUB_TOKEN` (`contents: write`). PRs from forks never publish.
+  the APK, `manager-cert.sha256`, arm64 binaries, all nine `.ko` files and
+  `SHA256SUMS` using the built-in `GITHUB_TOKEN` (`contents: write`). PRs from
+  forks never publish.
 
 Optional repository secrets for signed CI releases:
 
@@ -307,11 +415,14 @@ Optional repository secrets for signed CI releases:
 
 CI never stores production keys in the repository. Without the secrets it
 uses a throwaway generated development keystore and embeds that run's
-certificate pin into every kernel module it builds.
+certificate pin into every kernel module and the APK. Because each run
+generates a fresh development key, the rolling release APK/modules are
+mutually consistent but not upgrade-compatible with earlier development-key
+builds; configure the secrets for stable signing.
 
 ## Clean up
 
 ```sh
-make clean             # host outputs and known Android/manager build dirs
+make clean             # host, patcher, loader and Android/manager build dirs
 rm -rf dist out manager/keys
 ```

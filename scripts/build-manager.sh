@@ -18,6 +18,12 @@
 #   NEXTSU_KEYSTORE_PASS              keystore/key password (default: nextsu-dev-pass)
 #   NEXTSU_KEY_ALIAS                  key alias (default: nextsu)
 #   NEXTSU_MANAGER_OUT                output APK path
+#   NEXTSU_MODULE_DIR                 directory with nextsu-<target>.ko modules
+#                                     to bundle in assets/kernels (default:
+#                                     <repo>/dist/kernels; missing modules are
+#                                     skipped with a warning)
+#   NEXTSU_LOADER_BIN                 prebuilt loader init ELF (default: build
+#                                     loader/nextsu-init with the NDK)
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -166,6 +172,16 @@ KEYSTORE=${NEXTSU_KEYSTORE:-"$ROOT/manager/keys/manager.p12"}
 KEYSTORE_PASS=${NEXTSU_KEYSTORE_PASS:-nextsu-dev-pass}
 KEY_ALIAS=${NEXTSU_KEY_ALIAS:-nextsu}
 
+echo "==> Building loader init (arm64)"
+LOADER_BIN=${NEXTSU_LOADER_BIN:-}
+if [ -z "$LOADER_BIN" ]; then
+	LOADER_BIN="$BUILD/loader/nextsu-init"
+	ANDROID_NDK_HOME="$NDK" ANDROID_NDK_ROOT="$NDK" \
+		sh "$ROOT/scripts/build-loader.sh" --out "$LOADER_BIN" ||
+		die "could not build loader init"
+fi
+[ -s "$LOADER_BIN" ] || die "loader init not found: $LOADER_BIN"
+
 echo "==> Building JNI library (arm64-v8a, API $MIN_SDK)"
 rm -rf "$BUILD/classes" "$BUILD/gen" "$BUILD/dex" "$BUILD/lib" \
 	"$BUILD/apk-stage" "$BUILD/resources.apk" "$BUILD/app-unaligned.apk" \
@@ -177,10 +193,15 @@ mkdir -p "$BUILD/gen" "$BUILD/classes" "$BUILD/dex" \
 "$ANDROID_CC" -shared -fPIC -O2 -std=gnu11 \
 	-Wall -Wextra -Wshadow -Wformat=2 \
 	-I"$ROOT/include/uapi" -I"$ROOT/userspace/libnextsu/include" \
+	-I"$ROOT/patcher" \
 	-Wl,-z,relro,-z,now,-z,noexecstack,-z,max-page-size=16384 \
 	-Wl,-soname,libnextsu_jni.so \
 	"$ROOT/manager/jni/nextsu_jni.c" \
 	"$ROOT/userspace/libnextsu/src/nextsu_client.c" \
+	"$ROOT/patcher/sha1.c" "$ROOT/patcher/lz4.c" \
+	"$ROOT/patcher/ramdisk.c" "$ROOT/patcher/bootimg.c" \
+	"$ROOT/patcher/kmi.c" "$ROOT/patcher/patch.c" \
+	-lz \
 	-o "$BUILD/lib/arm64-v8a/libnextsu_jni.so"
 
 echo "==> Compiling resources"
@@ -208,11 +229,41 @@ find "$BUILD/classes" -name '*.class' -print > "$BUILD/classes.txt"
 	--min-api "$MIN_SDK" --lib "$ANDROID_JAR" \
 	--output "$BUILD/dex" @"$BUILD/classes.txt"
 
-echo "==> Packaging APK"
+echo "==> Staging APK payload (loader + kernel modules)"
 cp "$BUILD/resources.apk" "$BUILD/app-unaligned.apk"
 cp "$BUILD/dex/classes.dex" "$BUILD/apk-stage/classes.dex"
 cp "$BUILD/lib/arm64-v8a/libnextsu_jni.so" \
 	"$BUILD/apk-stage/lib/arm64-v8a/libnextsu_jni.so"
+mkdir -p "$BUILD/apk-stage/assets/loader" \
+	"$BUILD/apk-stage/assets/kernels"
+cp "$LOADER_BIN" "$BUILD/apk-stage/assets/loader/nextsu-init"
+
+MODULE_DIR=${NEXTSU_MODULE_DIR:-"$ROOT/dist/kernels"}
+MODULE_COUNT=0
+MISSING_MODULES=
+if [ -d "$MODULE_DIR" ]; then
+	while IFS=$(printf '\t') read -r target branch series note; do
+		case "$target" in ''|'#'*) continue ;; esac
+		src="$MODULE_DIR/nextsu-$target.ko"
+		if [ -f "$src" ]; then
+			cp "$src" "$BUILD/apk-stage/assets/kernels/nextsu-$target.ko"
+			MODULE_COUNT=$((MODULE_COUNT + 1))
+		else
+			MISSING_MODULES="$MISSING_MODULES $target"
+		fi
+	done < "$ROOT/scripts/android-kernel-targets.txt"
+fi
+if [ "$MODULE_COUNT" -gt 0 ]; then
+	echo "Bundled $MODULE_COUNT kernel module(s) from $MODULE_DIR"
+	if [ -n "$MISSING_MODULES" ]; then
+		echo "Warning: modules not found for:$MISSING_MODULES" >&2
+	fi
+else
+	echo "Warning: no kernel modules found in $MODULE_DIR;" \
+		"APK will build without bundled modules (set NEXTSU_MODULE_DIR)" >&2
+fi
+
+echo "==> Packaging APK"
 (cd "$BUILD/apk-stage" && "$ZIP" -q -r -X "$BUILD/app-unaligned.apk" .)
 "$ZIPALIGN" -f 4 "$BUILD/app-unaligned.apk" "$BUILD/app-aligned.apk"
 

@@ -45,7 +45,7 @@ typedef void (*nextsu_dcache_old_t)(void *addr, size_t len);
 static nextsu_dcache_new_t nextsu_dcache_new;
 static nextsu_dcache_old_t nextsu_dcache_old;
 
-unsigned long nextsu_lookup_symbol(const char *name)
+unsigned long __nocfi nextsu_lookup_symbol(const char *name)
 {
 	if (!nextsu_kallsyms_lookup_name || !name)
 		return 0;
@@ -149,7 +149,7 @@ static int nextsu_virt_to_phys(unsigned long addr, phys_addr_t *out)
 	return 0;
 }
 
-static void nextsu_flush_dcache(unsigned long addr, size_t len)
+static void __nocfi nextsu_flush_dcache(unsigned long addr, size_t len)
 {
 	if (nextsu_dcache_new)
 		nextsu_dcache_new(addr, addr + len);
@@ -157,7 +157,7 @@ static void nextsu_flush_dcache(unsigned long addr, size_t len)
 		nextsu_dcache_old((void *)addr, len);
 }
 
-static int nextsu_patch_now(void *dst, const void *src, size_t len)
+static int __nocfi nextsu_patch_now(void *dst, const void *src, size_t len)
 {
 	unsigned long addr = (unsigned long)dst;
 	const char *p = src;

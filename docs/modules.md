@@ -141,9 +141,10 @@ are not signalled.
 
 Modules are scanned in directory order; each enabled module's script is run
 if present, with the same cwd/env/shell rules as `customize.sh`. A failing
-script is logged and does not stop later modules. v0.1 does not patch `init`;
-device integrators must call these stages from their boot integration (see
-[installation.md](installation.md#step-4--start-the-daemon-and-boot-stages)).
+script is logged and does not stop later modules. v0.1's boot loader only
+loads `nextsu.ko`; it does not start `nextsud` or run these stages. Device
+integrators must call them from their boot integration (see
+[installation.md](installation.md#step-5--start-the-daemon-and-boot-stages)).
 
 ## Limitations / roadmap
 

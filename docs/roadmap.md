@@ -22,14 +22,25 @@ Done:
 * `libnextsu` client library, `nextsu` CLI with `su` compatibility mode;
 * `nextsud` root daemon (0600 Unix socket), safe ZIP module installer,
   enable/disable/remove, boot-stage runner;
+* freestanding arm64 boot loader init (`loader/nextsu_init.c`) that loads
+  `/nextsu/nextsu.ko` with `finit_module()`, records status and chains to the
+  preserved original init;
+* clean-room boot image patcher (`patcher/`) supporting Android boot headers
+  v0–v4 and `init_boot.img`, gzip/LZ4-legacy/uncompressed cpio ramdisks, KMI
+  detection and module target validation, with a host CLI and JNI bridge;
 * plain-Java manager app (`com.nextsu.manager`) with kernel status,
-  allowlist editor, audit log viewer and certificate-pin setup dialog;
-* tooling: APK v2 certificate pin extractor, Gradle-free APK build script,
-  Android arm64 userspace builder, per-target Android Common Kernel matrix
-  builder, host test suite;
-* GitHub Actions CI that runs host tests, builds Android userspace and the
-  manager APK, compiles all nine kernel targets, and automatically refreshes
-  the rolling `latest` prerelease on every successful push to `main`/`master`;
+  allowlist editor, audit log viewer, certificate-pin setup dialog and an
+  **Install** screen for picking a boot image, detecting KMI and saving the
+  patched image to `Download/NextSU`;
+* tooling: APK v2 certificate pin extractor, Gradle-free APK build script that
+  bundles the loader and available KMI modules, Android arm64 userspace
+  builder, loader and patcher builders, per-target Android Common Kernel matrix
+  builder, host test suites;
+* GitHub Actions CI that runs host tests, prepares the manager signing pin,
+  builds Android userspace, compiles all nine kernel targets, builds the
+  manager APK with the loader and every module bundled, verifies the payload,
+  and automatically refreshes the rolling `latest` prerelease on every
+  successful push to `main`/`master`;
 * documentation (EN + ID README, architecture, protocol, security,
   installation, building, compatibility, modules).
 
@@ -42,7 +53,11 @@ Known gaps carried into v0.1.0:
 * Only arm64 is supported.
 * Module management is root CLI/daemon only (not in the manager app).
 * No overlay/magic-mount support for module files.
-* No automatic boot-image patching.
+* Boot image patching covers standard boot v0–v4 / `init_boot.img` with
+  gzip/LZ4-legacy/uncompressed ramdisks only; `vendor_boot`, recovery images,
+  zstd ramdisks, AVB signing and automatic flashing are not supported.
+* The loader only loads `nextsu.ko`; it does not patch init `.rc` files or
+  start `nextsud`/module boot stages.
 
 ## v0.2 — device bring-up and SELinux
 
@@ -52,8 +67,9 @@ Known gaps carried into v0.1.0:
 * Disable seccomp for trusted `su` transitions.
 * Validate the `packages.list` / `packages.xml` parser against Android 9–16
   layouts and OEM variants.
-* Provide an optional `init` integration patch/script for common boot
-  flows (post-fs-data, service stages).
+* Provide an optional `init` integration patch/script or loader hook for
+  starting `nextsud` and module boot stages (post-fs-data, service) without
+  manual `.rc` editing, plus `vendor_boot` ramdisk support where feasible.
 * Expand host tests around credential/refcount helpers and add static
   analysis targets.
 * Add real-device smoke-test reports and a bring-up checklist.
@@ -83,10 +99,10 @@ Known gaps carried into v0.1.0:
   flags.
 * Real-device / GKI config matrix on hardware; per-branch ACK compile checks
   already run in CI.
-* Automated boot-image integration tooling for developer workflows (never
-  bundled vendor blobs).
-* Security hardening: audit review, fuzzing of APK/package parsers and ZIP
-  extractor, reproducible build verification.
+* Boot-image integration hardening: AVB re-signing workflows, zstd ramdisk
+  support, additional boot layouts (never bundled vendor blobs).
+* Security hardening: audit review, fuzzing of boot-image, APK/package parsers
+  and ZIP extractor, reproducible build verification.
 
 ## Non-goals
 

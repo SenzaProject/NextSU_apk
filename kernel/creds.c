@@ -22,7 +22,7 @@
  * Close an installed fd.  Linux 5.11 renamed __close_fd(files, fd) to
  * close_fd(fd); resolving at runtime also copes with vendor backports.
  */
-int nextsu_close_fd(unsigned int fd)
+int __nocfi nextsu_close_fd(unsigned int fd)
 {
 	static int (*close_fd_fn)(unsigned int);
 	static int (*__close_fd_fn)(struct files_struct *, unsigned int);

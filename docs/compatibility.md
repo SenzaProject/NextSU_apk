@@ -9,6 +9,8 @@
 | Android userspace | Android 9+ (API 28+) |
 | Manager app | `minSdk 28`, `targetSdk 35`, arm64-v8a JNI, 16 KB page aligned |
 | Page sizes | 4 KB and 16 KB (`-Wl,-z,max-page-size=16384`, ELF segments aligned) |
+| Boot image patching | Android boot header v0–v4 and `init_boot.img`; gzip, LZ4-legacy or uncompressed cpio ramdisks |
+| Boot loader | Freestanding static AArch64 ELF, raw syscalls, no libc/`PT_INTERP` |
 
 Other architectures (x86_64, riscv64, 32-bit arm) are not implemented in
 v0.1.0.
@@ -46,6 +48,32 @@ check), runs `modules_prepare`, and builds `nextsu.ko` with
 `scripts/build-module.sh`. Branch tips move over time; each CI run and release
 records the build in its workflow log. Reproducible/production builds should
 use the device's exact matching vendor/GKI source tree.
+
+## Boot loader and image patcher compatibility
+
+The bundled loader and Install screen target standard Android boot images:
+
+| Item | Supported | Notes |
+| --- | --- | --- |
+| Boot image headers | v0, v1, v2, v3, v4 | Includes `boot.img` and `init_boot.img` layouts |
+| Split boot (Android 13+) | `init_boot.img` | `boot.img` has no ramdisk on split-boot GKI devices; the patcher reports it as non-patchable |
+| Ramdisk formats | gzip, LZ4 legacy, uncompressed newc/crc cpio | zstd and vendor-specific formats are reported as unsupported |
+| Preserved fields | kernel, second, recovery DTBO, DTB | Offsets, sizes and page alignment are recalculated |
+| Legacy boot ID | SHA-1 for v0–v2 | Recalculated over repacked components |
+| Boot signature | v4 signature stripped | Warning returned; AVB/`vbmeta` re-signing or verification disable is the user's responsibility |
+| Loader target | arm64 | Static raw-syscall ELF; patcher rejects non-AArch64 or dynamic ELF |
+| Kernel module | relocatable AArch64 ELF | Injected as `/nextsu/nextsu.ko`, loaded with `finit_module()` |
+| `vendor_boot` / recovery ramdisks | not supported | Contains vendor fragments or different ramdisk layouts |
+| KMI detection | kernel string, compressed kernel string, `/proc/version` hint, manual selector | Mapping uses `scripts/android-kernel-targets.txt` |
+| Manager APK save location | `Download/NextSU/` | MediaStore on API 29+; `WRITE_EXTERNAL_STORAGE` (maxSdk 28) on Android 9 |
+
+The patcher validates that a selected module's Linux series matches the
+kernel series detected in the image or `/proc/version` hint (for example a
+6.1 module is refused for a 6.12 kernel). The loader calls `finit_module()`
+with no flags and treats failure as non-fatal: kernels with
+`CONFIG_MODULES=n`, enforced module signatures, lockdown, or a mismatched
+`vermagic`/symbol set will reject the module while Android still boots. The
+error is visible in `/nextsu/loader.status` and the kernel log.
 
 ## Kernel requirements
 
@@ -107,7 +135,10 @@ CFI/LTO, module signing, SELinux policy) must be tested on hardware.
 
 ## Android / SELinux compatibility
 
-* The manager app uses no Android permissions and targets API 28+.
+* The manager app targets API 28+. Its only Android permission is
+  `WRITE_EXTERNAL_STORAGE` with `maxSdkVersion=28`, used only on Android 9 to
+  save patched images to `Download/NextSU`; Android 10+ uses MediaStore and
+  requests no permission. The app does not use the network.
 * On enforcing-SELinux devices, the kernel module grants uid-0 credentials
   derived from `init_task`, but v0.1 does **not** inject SELinux policy or
   transition a redirected `su` process into a `su` domain. In practice this
@@ -141,17 +172,27 @@ CFI/LTO, module signing, SELinux policy) must be tested on hardware.
 | Manager auth (packages.list/xml + cert pin) | yes | Exact `packages.xml` format of your Android version should be verified on device |
 | Audit ring + security log | yes | In-memory ring, 128 entries |
 | `su` redirect + metadata emulation | yes | Subject to SELinux domain limitation above |
+| Manager Install screen and host patcher CLI | yes | Boot v0–v4 / `init_boot.img`, gzip/LZ4-legacy/uncompressed ramdisks, no flashing |
+| Boot loader init loading `nextsu.ko` | yes | Best-effort `finit_module()`, always chains to the original init |
+| Kernel status/allowlist/log UI | yes | Manager APK |
 | SELinux policy injection / domain switch | no | Roadmap |
 | seccomp disabling for `su` | no | Roadmap |
 | Per-app profiles | no | Roadmap |
+| `vendor_boot`/recovery patching, zstd ramdisks | no | Out of scope for v0.1 |
+| Kernel module signature bypass, AVB re-signing | no | Never attempted |
 
 ## What "verified" means here
 
-* All host-side tests pass (`make test`).
+* All host-side tests pass (`make test`), including patcher tests for every
+  boot header version, ramdisk compressor, malformed input handling and a
+  synthetic end-to-end CLI patch, plus loader host tests for module load,
+  status reporting and init chaining.
 * Kernel module compiles without warnings against every supported ACK target
   branch (Android 12/5.10 through Android 17/6.18).
 * Android manager APK and arm64 userspace build with the documented
-  toolchains, including 16 KB page alignment.
-* **Not verified:** booting on a physical phone, flashing, vendor kernel
-  hooks, real SELinux policies, real package manager file layouts across OEM
-  Android versions. Those require a device and are left to the integrator.
+  toolchains, including 16 KB page alignment; CI verifies the APK bundles the
+  loader and all nine matching modules and that its certificate pin matches.
+* **Not verified:** booting a patched image on a physical phone, flashing,
+  loader/module acceptance by vendor kernels, vendor kernel hooks, real
+  SELinux policies, real package manager file layouts across OEM Android
+  versions. Those require a device and are left to the integrator.

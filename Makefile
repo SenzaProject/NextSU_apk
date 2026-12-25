@@ -18,6 +18,16 @@ userspace:
 
 test: userspace
 	$(MAKE) -C userspace/tests run
+	$(MAKE) -C patcher test
+	sh loader/tests/test_loader.sh
+
+# Build the freestanding boot loader init for Android arm64.
+loader:
+	sh scripts/build-loader.sh
+
+# Build the host boot image patcher library and CLI.
+patcher:
+	$(MAKE) -C patcher all
 
 # Build and sign the Android manager APK (requires SDK + NDK; see docs/building.md).
 manager:
@@ -53,8 +63,10 @@ clean:
 	$(MAKE) -C userspace/nextsud clean
 	$(MAKE) -C userspace/nextsu clean
 	$(MAKE) -C userspace/libnextsu clean
+	$(MAKE) -C patcher clean
 	rm -rf manager/build userspace/nextsu/build-android \
-		userspace/nextsud/build-android userspace/libnextsu/build-android
+		userspace/nextsud/build-android userspace/libnextsu/build-android \
+		loader/build-android
 
 # Optional external kernel module build against a prepared kernel tree.
 # Kept for compatibility; scripts/build-module.sh adds config/pin support.
@@ -62,4 +74,4 @@ kernel:
 	@test -n "$(KDIR)" || (echo "Set KDIR=/path/to/prepared/kernel" >&2; exit 2)
 	$(MAKE) -C kernel KDIR=$(KDIR) ARCH=$(ARCH) CC=$(CC)
 
-.PHONY: all userspace test manager android-userspace android-kernels module clean kernel
+.PHONY: all userspace test loader patcher manager android-userspace android-kernels module clean kernel

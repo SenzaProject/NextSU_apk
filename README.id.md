@@ -10,9 +10,12 @@ KernelSU dan tidak berbagi kode sumber dengannya.
 [![CI](https://github.com/SenzaProject/NextSU_apk/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/SenzaProject/NextSU_apk/actions/workflows/ci.yml)
 · [github.com/SenzaProject/NextSU_apk](https://github.com/SenzaProject/NextSU_apk)
 
-> **Status: v0.1.0, eksperimental.** Modul kernel, userspace, aplikasi manajer,
-> dan test suite dapat dibangun serta lulus uji host. Pengujian kernel di
-> perangkat dan integrasi boot image harus Anda lakukan sendiri (lihat
+> **Status: v0.1.0, eksperimental.** Modul kernel, userspace, boot loader,
+> boot-image patcher, aplikasi manajer, dan test suite dapat dibangun serta
+> lulus uji host. Layar **Install** manajer dapat mendeteksi KMI dan menambal
+> `boot.img`/`init_boot.img` ke `Download/NextSU` di perangkat, tetapi belum
+> ada validasi boot atau flashing di perangkat fisik. Pengujian di perangkat
+> dan pencadangan menjadi tanggung jawab Anda (lihat
 > [docs/installation.md](docs/installation.md)).
 
 ---
@@ -22,12 +25,14 @@ KernelSU dan tidak berbagi kode sumber dengannya.
 | Lapisan | Komponen | Fungsi |
 | --- | --- | --- |
 | Kernel | `nextsu.ko` (atau in-tree) | Supercall fd, allowlist app ID, autentikasi manajer dengan pin sertifikat, redirect `su`, log audit di kernel |
+| Boot loader | `nextsu-init` (aset APK, ramdisk `/init`) | ELF AArch64 statis freestanding: memuat `/nextsu/nextsu.ko` dengan `finit_module()` saat boot, menulis status, lalu `execve` `/init.nextsu.orig` yang dipertahankan |
+| Boot image patcher | `patcher/`, layar **Install** manajer, CLI `nextsu-boot-patch` | Mendeteksi KMI, menyuntikkan loader + modul ke ramdisk `boot.img`/`init_boot.img`, repack; CLI host dan pustaka JNI |
 | Library | `libnextsu` | Pembungkus `prctl` dan ioctl supercall |
 | CLI / `su` | `nextsu` | `info`, `status`, `allow`, `log`, `module`, dan mode kompatibilitas `su` |
 | Daemon | `nextsud` | Socket kontrol khusus root, instalasi ZIP modul yang aman, enable/disable/remove, penjalan skrip boot |
-| Aplikasi manajer | `NextSU Manager` (`com.nextsu.manager`) | UI status kernel, editor allowlist, penampil log audit |
-| Tooling | `tools/`, `scripts/` | Ekstraktor pin sertifikat APK, builder APK, builder modul kernel dan userspace Android |
-| Pengujian | `userspace/tests/` | Uji SHA-256, `libnextsu`, `nextsud`, hardening ZIP, CLI, dan protokol daemon |
+| Aplikasi manajer | `NextSU Manager` (`com.nextsu.manager`) | UI status kernel, editor allowlist, penampil log audit, dan pemasang boot image di perangkat |
+| Tooling | `tools/`, `scripts/` | Ekstraktor pin sertifikat APK, builder APK, modul kernel, loader, dan userspace Android |
+| Pengujian | `userspace/tests/`, `patcher/tests/`, `loader/tests/` | Uji SHA-256, `libnextsu`, `nextsud`, hardening ZIP, CLI/protokol daemon, penambalan boot image, dan rantai boot loader |
 
 ### Cara kerja singkat
 
@@ -61,6 +66,10 @@ KernelSU dan tidak berbagi kode sumber dengannya.
   terverifikasi). Syscall metadata (`access`, `faccessat`, `faccessat2`,
   `newfstatat`, `statx`, `readlinkat`) menyembunyikan dan mengemulasi biner
   NextSU bagi pemanggil tersebut.
+* Jika Anda mem-flash boot image hasil tambalan, `/init` di ramdisk menjadi
+  loader NextSU: ia memuat `/nextsu/nextsu.ko` dengan `finit_module()`
+  (best-effort), menulis `/nextsu/loader.status` / `/dev/kmsg`, lalu selalu
+  menjalankan `/init.nextsu.orig` agar Android tetap boot.
 
 Lihat [docs/architecture.md](docs/architecture.md) dan
 [docs/protocol.md](docs/protocol.md).
@@ -78,6 +87,8 @@ userspace/
   nextsud/                    Daemon root, installer modul, penjalan boot stage
   tests/                      Uji host (C, shell, Python)
 manager/                      Aplikasi Android (Java murni + JNI, tanpa Gradle)
+loader/                       Boot loader init arm64 freestanding + uji host
+patcher/                      Pustaka boot image patcher clean-room, CLI, uji host
 tools/                        Ekstraktor pin sertifikat penanda APK
 scripts/                      Skrip build yang reprodusibel
 docs/                         Arsitektur, protokol, keamanan, build, instalasi
@@ -103,6 +114,9 @@ Keluaran akhir yang diharapkan:
 test_nextsu_core: all tests passed
 test_nextsud_core: all tests passed
 test_daemon.py: all tests passed
+patcher tests: all passed
+patcher CLI tests: all passed
+loader host tests: all passed
 ```
 
 ### Membangun APK manajer
@@ -130,6 +144,16 @@ export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018
 di `manager/keys/manager.p12` (diabaikan git). **Jangan pernah commit kunci
 penandatangan.** Untuk rilis, atur `NEXTSU_KEYSTORE`, `NEXTSU_KEYSTORE_PASS`,
 dan `NEXTSU_KEY_ALIAS`; pin sertifikat yang sama harus ditanam di kernel.
+
+Build APK juga mengompilasi boot image patcher ke pustaka JNI, membangun
+loader init arm64 dengan NDK, dan mengemas `assets/loader/nextsu-init` serta
+file `nextsu-<target>.ko` yang ditemukan di `NEXTSU_MODULE_DIR` (default
+`dist/kernels/`). Modul yang hilang dilewati dengan peringatan; APK rilis CI
+mengemas kesembilannya. Untuk build ulang lokal dengan semua target modul:
+
+```sh
+NEXTSU_MODULE_DIR=$PWD/dist/kernels ./scripts/build-manager.sh
+```
 
 Pin dapat dihitung ulang secara independen:
 
@@ -200,6 +224,33 @@ ada diunduh dari `android.googlesource.com` lalu di-cache; `make
 android-kernels` adalah singkatan untuk skrip yang sama. Lihat
 [docs/building.md](docs/building.md) dan [docs/compatibility.md](docs/compatibility.md).
 
+### Membangun boot loader dan boot-image patcher
+
+```sh
+make loader                     # loader/build-android/nextsu-init (butuh NDK)
+make patcher                    # patcher/build/libnextsu_patch.a + nextsu-boot-patch
+make -C patcher test            # uji host patcher (juga dijalankan make test)
+```
+
+Menambal boot image dari host (pustaka yang sama dengan layar Install APK):
+
+```sh
+./patcher/build/nextsu-boot-patch targets
+./patcher/build/nextsu-boot-patch inspect boot.img
+./patcher/build/nextsu-boot-patch patch \
+  --loader loader/build-android/nextsu-init \
+  --module dist/kernels/nextsu-android16-6.12.ko \
+  --target android16-6.12 boot.img boot-nextsu.img
+```
+
+Input yang didukung: header boot Android v0–v4 dan `init_boot.img`, dengan
+ramdisk gzip, LZ4 legacy, atau cpio newc/crc tak terkompresi. Patcher
+memvalidasi format ELF loader/modul, memeriksa kecocokan seri target,
+mempertahankan init asli sebagai `/init.nextsu.orig`, memasang
+`/nextsu/nextsu.ko`, menghapus tanda tangan boot v4 dengan peringatan, dan
+menolak penulisan ke file input yang sama. Lihat
+[docs/building.md](docs/building.md#build-the-boot-image-patcher).
+
 ### Cross-compile userspace untuk Android arm64
 
 ```sh
@@ -212,17 +263,36 @@ export ANDROID_NDK_HOME=/path/to/android-ndk
 
 ### Yang perlu dilakukan di perangkat
 
-1. Integrasikan/build kernel (in-tree atau modul) dengan pin sertifikat yang
-   cocok dengan APK yang akan dipasang, lalu flash boot image dengan prosedur
-   instalasi kernel perangkat Anda.
-2. Pasang APK manajer yang sudah ditandatangani dan salin biner `nextsu` serta
-   `nextsud` hasil cross-compile. NextSU mengharapkan:
-   * `/data/adb/nextsu/bin/nextsu`
-   * `/data/adb/nextsu/bin/nextsud`
-   * `nextsu` dapat dieksekusi manajer/pemanggil `su` (biasanya mode `0755`)
-   * `nextsud` khusus root, dijalankan oleh service init Anda
-3. Aplikasi manajer membuka supercall, menampilkan status, dan mengubah
-   allowlist. Manajemen modul tetap khusus root lewat `nextsu module` / `nextsud`.
+Ada dua cara memasang sisi kernel ke perangkat:
+
+* **Kernel in-tree** — integrasikan modul ke build kernel dengan pin sertifikat
+  yang cocok dengan APK, lalu flash boot image dengan prosedur instalasi kernel
+  perangkat Anda. Jalur ini tidak memerlukan loader atau penambalan lewat
+  layar Install.
+* **Modul eksternal + ramdisk tertambal** — bangun `nextsu.ko` dengan pin
+  Anda, build ulang APK dengan modul dikemas (`NEXTSU_MODULE_DIR=dist/kernels`),
+  pasang APK dan salin `nextsu`/`nextsud`. Buka kartu **Install**, pilih
+  `boot.img` stok (Android 12 ke bawah) atau `init_boot.img` (split boot
+  Android 13+), periksa KMI/modul yang terdeteksi, lalu tambal. Hasilnya
+  disimpan ke `Download/NextSU/`; flash secara manual dengan fastboot/recovery.
+  Loader di `/init` memuat `/nextsu/nextsu.ko` secara best-effort lalu
+  menjalankan init asli. Cadangkan image stok; AVB mungkin perlu ditandatangani
+  ulang atau verifikasi dinonaktifkan, dan kernel GKI stok dapat menolak modul
+  tanpa tanda tangan (periksa `/nextsu/loader.status` atau
+  `dmesg | grep nextsu-loader`).
+
+NextSU mengharapkan file userspace berikut di perangkat:
+
+* `/data/adb/nextsu/bin/nextsu`
+* `/data/adb/nextsu/bin/nextsud`
+* `nextsu` dapat dieksekusi manajer/pemanggil `su` (biasanya mode `0755`)
+* `nextsud` khusus root, dijalankan oleh service init Anda (loader tidak
+  menjalankan daemon atau skrip modul)
+
+Aplikasi manajer membuka supercall, menampilkan status, mengubah allowlist,
+dan dapat menambal boot image. Manajemen modul tetap khusus root lewat
+`nextsu module` / `nextsud`. CLI host `nextsu-boot-patch` juga dapat dipakai
+offline (lihat di atas).
 
 Detail lengkap, contoh skrip boot, dan smoke test manual ada di
 [docs/installation.md](docs/installation.md). **Penulis tidak dapat melakukan
@@ -240,11 +310,18 @@ bootloop.**
 * **Allowlist UID**: tambah aplikasi dengan UID lengkap atau app ID (yang
   disimpan adalah app ID), hapus aplikasi.
 * **Log audit**: lihat peristiwa kernel terbaru, muat ulang, atau bersihkan.
+* **Pemasang boot image**: pilih `boot.img`/`init_boot.img` lewat pemilih file
+  sistem, periksa detail header/ramdisk dan KMI yang terdeteksi otomatis,
+  opsional pilih target KMI lain, tambal dengan loader dan modul bawaan, lalu
+  simpan hasil ke `Download/NextSU/`. Aplikasi tidak pernah melakukan flash.
 * **Dialog penyiapan**: menampilkan SHA-256 sertifikat penanda pertama APK agar
   bisa disalin ke konfigurasi build kernel.
 
-Aplikasi tidak meminta izin Android apa pun. Ia hanya berkomunikasi dengan
-supercall kernel NextSU melalui JNI.
+Satu-satunya izin Android adalah `WRITE_EXTERNAL_STORAGE` dengan
+`maxSdkVersion=28`, dipakai di Android 9 untuk menyimpan image tertambal;
+Android 10+ memakai MediaStore tanpa izin. Aplikasi tidak memiliki akses
+jaringan. Semua panggilan kernel dan patcher berjalan di executor latar
+belakang melalui JNI.
 
 ### CLI `nextsu`
 
@@ -345,9 +422,15 @@ Baca [docs/security.md](docs/security.md) sebelum memakai NextSU sehari-hari.
   (dipilih oleh Kconfig). Lihat [docs/compatibility.md](docs/compatibility.md).
 * **Android**: userspace Android 9+ (API 28+); aplikasi manajer minSdk 28,
   targetSdk 35, JNI arm64-v8a dengan keselarasan halaman 16 KB.
+* **Penambalan boot image**: header boot Android v0–v4 dan `init_boot.img`
+  dengan ramdisk gzip, LZ4 legacy, atau cpio newc/crc tak terkompresi; loader
+  arm64 statis dan modul relokatable. Image `vendor_boot`/recovery dan ramdisk
+  zstd tidak didukung, dan aplikasi tidak melakukan flash atau menandatangani
+  ulang AVB.
 * **Belum diimplementasikan**: injeksi policy/transisi domain SELinux,
   penonaktifan seccomp, profil per aplikasi, dukungan x86_64/riscv, mount overlay
-  modul, manajemen modul dari aplikasi, dan patch otomatis boot image stok.
+  modul, manajemen modul dari aplikasi, serta flash otomatis atau penandatanganan
+  AVB.
 
 ---
 
@@ -368,7 +451,14 @@ Cakupan uji host:
   `customize.sh`, eksekusi boot stage;
 * uji end-to-end socket daemon dan CLI, termasuk izin direktori (`0700`) dan
   socket (`0600`), error protokol, fallback kernel stok, dan sanitasi
-  environment `su`.
+  environment `su`;
+* uji boot-image patcher: SHA-1, round-trip ramdisk gzip/LZ4 legacy/tak
+  terkompresi dan penolakan input rusak, penanganan cpio newc/crc, header boot
+  v0–v4 termasuk DTBO/DTB/SHA-1/tanda tangan v4, deteksi KMI (kernel biasa dan
+  terkompresi, hint init_boot), jalur error ELF/target/in-place, serta uji
+  penambalan CLI end-to-end sintetis;
+* uji host loader (build x86_64 dengan override path): status pemuatan modul,
+  fallback modul hilang/ditolak, rantai init dengan argv/envp terjaga.
 
 Perubahan kernel diverifikasi dengan kompilasi silang modul terhadap semua
 branch ACK di `scripts/android-kernel-targets.txt`; pengujian di perangkat
@@ -381,15 +471,22 @@ tetap diperlukan untuk setiap target.
 `.github/workflows/ci.yml` berjalan pada setiap push ke `main`/`master`,
 pull request, dan dispatch manual:
 
-1. **Uji host** — `make test` di Ubuntu.
-2. **Build Android** — membangun `nextsu`, `nextsud`, `libnextsu.a`, dan APK
-   manajer (memakai kunci sementara kecuali secrets repositori menyediakan
-   keystore rilis), lalu mengekspor pin sertifikat manajer.
-3. **Matriks kernel** — satu job per target ACK membangun
-   `nextsu-<target>.ko` dengan pin sertifikat manajer dari run tersebut.
-4. **Rilis rolling otomatis** — setiap push ke `main`/`master` yang lulus
-   semua job otomatis memperbarui prerelease `latest` berisi APK, biner
-   arm64, kesembilan modul kernel, dan `SHA256SUMS`.
+1. **Uji host** — `make test` di Ubuntu, mencakup userspace, patcher, dan
+   loader.
+2. **Penyiapan tanda tangan** — memilih keystore rilis dari secrets
+   repositori, atau membuat keystore pengembangan sementara untuk run tersebut,
+   lalu mengekspor SHA-256 sertifikatnya sebagai pin run.
+3. **Build Android** — membangun `nextsu`, `nextsud`, dan `libnextsu.a` arm64.
+4. **Matriks kernel** — satu job per target ACK membangun
+   `nextsu-<target>.ko` dengan pin sertifikat run tersebut dan memverifikasi
+   string paket/pin yang tertanam.
+5. **APK manajer** — membangun APK dengan modul yang diunduh dikemas sebagai
+   aset (plus loader), lalu memverifikasi pin sertifikat, aset loader, dan
+   setiap modul yang dikemas byte-per-byte.
+6. **Rilis rolling otomatis** — setiap push ke `main`/`master` yang lulus
+   semua job otomatis memperbarui prerelease `latest` berisi APK,
+   `manager-cert.sha256`, biner arm64, kesembilan modul kernel, dan
+   `SHA256SUMS`.
 
 Pull request dari fork mendapat token read-only dan tidak pernah menerbitkan
 rilis. Untuk memakai kunci produksi di CI, tambahkan secrets repositori

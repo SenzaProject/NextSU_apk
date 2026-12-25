@@ -18,6 +18,7 @@ nextsu-y := \
 	supercall.o \
 	creds.o \
 	syscall_hook.o \
+	gki.o \
 	sha256.o
 
 ifneq ($(wildcard $(src)/nextsu_build_config.h),)

@@ -1,13 +1,16 @@
 # NextSU architecture
 
-NextSU has three cooperating layers:
+NextSU has four cooperating layers:
 
 1. a small Linux kernel module (or in-tree driver) that owns privilege and
    policy decisions,
 2. a root-only userspace daemon (`nextsud`) plus CLI/library (`nextsu`,
-   `libnextsu`) for module management and scripted use, and
+   `libnextsu`) for module management and scripted use,
 3. an optional Android manager app (`com.nextsu.manager`) for status,
-   allowlist editing and audit logs.
+   allowlist editing, audit logs and boot-image installation, and
+4. boot integration: a freestanding loader init injected into the boot
+   ramdisk plus a clean-room boot-image patcher used by the manager's Install
+   screen and the host CLI.
 
 The kernel interface is defined in [`include/uapi/nextsu.h`](../include/uapi/nextsu.h).
 It uses only a `prctl()` bootstrap and ioctls on an anonymous-inode fd; no
@@ -273,16 +276,93 @@ Default root is `/data/adb/nextsu`; tests use `--root`/`NEXTSU_ROOT`.
 `manager/` contains a plain Java Android app (`MainActivity`, `NextSuClient`,
 `NextSuNative`) and JNI bridge (`jni/nextsu_jni.c`). The JNI layer opens a
 supercall fd and returns JSON strings for info, allowlist and logs, and integer
-error codes for mutations. Java parses JSON with `org.json` (provided by
-Android), builds the entire UI programmatically (no XML layouts, no AndroidX),
-and runs all kernel calls on a background executor. The APK is signed with APK
-Signature Scheme v2 only, which is what the kernel pin parser expects.
+error codes for mutations; it also exports `nativeGetTargetsJson`,
+`nativeInspectBoot` and `nativePatchBoot` for the Install card, backed by the
+patcher sources compiled into `libnextsu_jni.so`. Java parses JSON with
+`org.json` (provided by Android), builds the entire UI programmatically (no
+XML layouts, no AndroidX), and runs kernel calls and patching on separate
+background executors. The APK is signed with APK Signature Scheme v2 only,
+which is what the kernel pin parser expects, and bundles the loader and
+available KMI modules under `assets/`. The only Android permission is
+`WRITE_EXTERNAL_STORAGE` limited to `maxSdkVersion=28` for the Android 9 save
+fallback; Android 10+ saves through MediaStore without permissions and the app
+does not access the Internet.
+
+## Boot flow and ramdisk injection
+
+### Loader init
+
+The patcher replaces the ramdisk's `/init` with `loader/nextsu_init.c`, a
+freestanding static AArch64 ELF (raw syscalls only, no libc, no `PT_INTERP`,
+16 KB max page size) built by `scripts/build-loader.sh`. The original init is
+preserved as `/init.nextsu.orig`, and the selected module is placed at
+`/nextsu/nextsu.ko`. At boot the loader:
+
+1. opens `/nextsu/nextsu.ko` and calls `finit_module()`;
+2. writes `module_loaded` or `module_open_failed`/`module_rejected` plus the
+   positive errno value (for example `module_open_failed error=2`) to
+   `/nextsu/loader.status` and best-effort to `/dev/kmsg` as
+   `nextsu-loader: ...`;
+3. calls `execve()` on `/init.nextsu.orig` (falling back to `/init.orig`)
+   with the original argv and environment. If both fail, it records
+   `exec_failed` and exits 127.
+
+Module loading is deliberately best-effort: a missing, mismatched or
+signature-rejected module never prevents the stock init from running. The
+loader does not start `nextsud`, run module scripts, or alter init `.rc`
+files; those remain the device integrator's responsibility.
+
+### Boot image patcher (`patcher/`)
+
+The patcher is a self-contained C library (`libnextsu_patch.a`) and host CLI
+(`nextsu-boot-patch`), also compiled into the manager JNI library. It has no
+dependency on `mkbootimg`, `unpack_bootimg` or `lz4`; gzip uses zlib.
+
+* `bootimg.c` parses and streams Android boot image headers v0–v4, including
+  `init_boot.img`. It preserves kernel, second stage, recovery DTBO and DTB
+  payloads, recalculates the legacy SHA-1 `id` for v0–v2, updates offsets and
+  page alignment, and strips v4 boot signatures while clearing
+  `signature_size` and reporting a warning.
+* `ramdisk.c` unpacks and repacks gzip, LZ4-legacy and uncompressed newc/crc
+  cpio ramdisks. `nextsu_ramdisk_inject()` moves the original `init` to
+  `init.nextsu.orig`, replaces `init` with the loader (mode 0755, uid/gid 0),
+  creates `/nextsu` and writes `nextsu/nextsu.ko`. Re-patching an already
+  patched ramdisk keeps the preserved original init and only refreshes the
+  loader and module.
+* `kmi.c` recognizes Linux version strings in the kernel image (including
+  gzip/LZ4-legacy compressed kernels), parses a `/proc/version` hint for
+  `init_boot.img`, extracts the Linux series and maps it to the supported
+  target names from `scripts/android-kernel-targets.txt` (Android 12/5.10
+  through Android 17/6.18).
+* `patch.c` orchestrates inspection, validation and patching. It validates
+  that the loader is a static AArch64 executable (rejecting `PT_INTERP`) and
+  the module is a relocatable AArch64 ELF, rejects a target whose series
+  disagrees with the detected kernel, refuses to overwrite the input file,
+  and enforces size limits (1 GiB image, 4 MiB loader, 128 MiB module).
+  Images without a ramdisk (Android 13+ `boot.img` on split-boot devices) or
+  with unsupported ramdisk compression are reported as non-patchable rather
+  than silently rewritten.
+
+### Manager Install screen
+
+`MainActivity` adds an Install card. It picks a file through the Storage
+Access Framework (`ACTION_OPEN_DOCUMENT`), copies it to the app cache and
+calls `nativeInspectBoot(path, /proc/version hint)`. The screen displays
+header/ramdisk details, detected KMI and warnings, lets the user override the
+KMI module with a dialog, and calls `nativePatchBoot(...)` with cached copies
+of the bundled loader and module assets (`assets/loader/nextsu-init`,
+`assets/kernels/nextsu-<target>.ko`). The patched image is written to
+`Download/NextSU/` via MediaStore on API 29+ (with a permission-gated public
+Downloads fallback on API 28). Patching runs on a separate single-thread
+executor so it does not block kernel-status calls. The app never flashes the
+image.
 
 ## Boot flow and module scripts
 
-v0.1 does not patch `init` or register init services. The device integrator is
-responsible for starting the daemon and running boot stages, e.g. from an init
-`.rc` service or a small boot script. `nextsud --stage post-fs-data` and
-`nextsud --stage service` execute each enabled module's script with working
-directory set to the module directory, `MODPATH`/`NEXTSU_MODID` environment
-variables and the shell resolved from `NEXTSU_SHELL` or `/system/bin/sh`.
+The loader handles early kernel module loading. Everything after that is
+unchanged: the device integrator is responsible for starting the daemon and
+running boot stages, e.g. from an init `.rc` service or a small boot script.
+`nextsud --stage post-fs-data` and `nextsud --stage service` execute each
+enabled module's script with working directory set to the module directory,
+`MODPATH`/`NEXTSU_MODID` environment variables and the shell resolved from
+`NEXTSU_SHELL` or `/system/bin/sh`.

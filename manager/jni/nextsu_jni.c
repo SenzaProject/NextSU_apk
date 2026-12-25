@@ -17,6 +17,8 @@
 #include <string.h>
 
 #include "nextsu_client.h"
+#include "kmi.h"
+#include "patch.h"
 
 struct jbuf {
 	char *data;
@@ -363,4 +365,178 @@ Java_com_nextsu_manager_NextSuNative_nativeErrorString(JNIEnv *env, jclass cls,
 	msg = strerror(e);
 	snprintf(buf, sizeof(buf), "%s (error %d)", msg ? msg : "unknown", e);
 	return (*env)->NewStringUTF(env, buf);
+}
+
+/* ------------------------------------------------------------------ */
+/* Boot image patcher bridge (Install screen)                         */
+/* ------------------------------------------------------------------ */
+
+static char *jstring_dup(JNIEnv *env, jstring value)
+{
+	const char *utf;
+	char *copy;
+
+	if (!value)
+		return NULL;
+	utf = (*env)->GetStringUTFChars(env, value, NULL);
+	if (!utf)
+		return NULL;
+	copy = strdup(utf);
+	(*env)->ReleaseStringUTFChars(env, value, utf);
+	return copy;
+}
+
+static jstring make_text_error_json(JNIEnv *env, const char *message)
+{
+	struct jbuf b = {0};
+
+	jb_append(&b, "{\"ok\":false,\"error\":");
+	jb_json_string(&b, message ? message : "unknown error");
+	jb_append(&b, "}");
+	return jbuf_to_jstring(env, &b);
+}
+
+static void append_patch_result_fields(struct jbuf *b,
+				       const struct nextsu_patch_result *r)
+{
+	jb_appendf(b, "\"headerVersion\":%u,\"pageSize\":%u,"
+		   "\"kernelSize\":%u,\"ramdiskSize\":%u,"
+		   "\"signatureSize\":%u,\"hasKernel\":%s,"
+		   "\"hasRamdisk\":%s,\"patchable\":%s,"
+		   "\"alreadyPatched\":%s,\"cpioEntries\":%u,"
+		   "\"detected\":%s,\"signatureStripped\":%s,",
+		   r->boot.header_version, r->boot.page_size,
+		   r->boot.kernel_size, r->boot.ramdisk_size,
+		   r->boot.signature_size,
+		   r->has_kernel ? "true" : "false",
+		   r->has_ramdisk ? "true" : "false",
+		   r->patchable ? "true" : "false",
+		   r->already_patched ? "true" : "false",
+		   r->cpio_entries,
+		   r->detected ? "true" : "false",
+		   r->signature_stripped ? "true" : "false");
+	jb_appendf(b, "\"outputRamdiskSize\":%u,\"inputSize\":%llu,"
+		   "\"outputSize\":%llu,\"ramdiskFormat\":",
+		   r->output_ramdisk_size,
+		   (unsigned long long)r->input_size,
+		   (unsigned long long)r->output_size);
+	jb_json_string(b, r->ramdisk_format);
+	jb_append(b, ",\"kmiSource\":");
+	jb_json_string(b, r->kmi_source);
+	jb_append(b, ",\"kernelRelease\":");
+	jb_json_string(b, r->kernel_release);
+	jb_append(b, ",\"kernelSeries\":");
+	jb_json_string(b, r->kernel_series);
+	jb_append(b, ",\"detectedKmi\":");
+	jb_json_string(b, r->detected_kmi);
+	jb_append(b, ",\"target\":");
+	jb_json_string(b, r->target);
+	jb_append(b, ",\"warning\":");
+	jb_json_string(b, r->warning);
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_nextsu_manager_NextSuNative_nativeGetTargetsJson(JNIEnv *env, jclass cls)
+{
+	const struct nextsu_kmi_target *targets;
+	size_t count = 0, i;
+	struct jbuf b = {0};
+
+	(void)cls;
+	targets = nextsu_kmi_targets(&count);
+	jb_append(&b, "{\"ok\":true,\"targets\":[");
+	for (i = 0; i < count; i++) {
+		if (i)
+			jb_append(&b, ",");
+		jb_append(&b, "{\"name\":");
+		jb_json_string(&b, targets[i].target);
+		jb_append(&b, ",\"series\":");
+		jb_json_string(&b, targets[i].series);
+		jb_append(&b, ",\"note\":");
+		jb_json_string(&b, targets[i].note);
+		jb_append(&b, "}");
+	}
+	jb_append(&b, "]}");
+	return jbuf_to_jstring(env, &b);
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_nextsu_manager_NextSuNative_nativeInspectBoot(JNIEnv *env, jclass cls,
+						       jstring path,
+						       jstring hint)
+{
+	char *path_c = NULL, *hint_c = NULL;
+	struct nextsu_patch_result res;
+	struct jbuf b = {0};
+	char err[512] = "";
+	jstring out;
+	int rc;
+
+	(void)cls;
+	path_c = jstring_dup(env, path);
+	hint_c = jstring_dup(env, hint);
+	if (!path_c) {
+		free(hint_c);
+		return make_text_error_json(env, "Out of memory");
+	}
+	rc = nextsu_boot_inspect_file(path_c, hint_c, &res, err, sizeof(err));
+	free(path_c);
+	free(hint_c);
+	if (rc != 0)
+		return make_text_error_json(env, err[0] ? err : "inspect failed");
+	jb_append(&b, "{\"ok\":true,");
+	append_patch_result_fields(&b, &res);
+	jb_append(&b, "}");
+	out = jbuf_to_jstring(env, &b);
+	return out;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_nextsu_manager_NextSuNative_nativePatchBoot(JNIEnv *env, jclass cls,
+						     jstring in_path,
+						     jstring out_path,
+						     jstring loader_path,
+						     jstring module_path,
+						     jstring target,
+						     jstring hint)
+{
+	char *in_c = NULL, *out_c = NULL, *loader_c = NULL, *mod_c = NULL;
+	char *target_c = NULL, *hint_c = NULL;
+	struct nextsu_patch_result res;
+	struct jbuf b = {0};
+	char err[512] = "";
+	jstring result;
+	int rc;
+
+	(void)cls;
+	in_c = jstring_dup(env, in_path);
+	out_c = jstring_dup(env, out_path);
+	loader_c = jstring_dup(env, loader_path);
+	mod_c = jstring_dup(env, module_path);
+	target_c = jstring_dup(env, target);
+	hint_c = jstring_dup(env, hint);
+	if (!in_c || !out_c || !loader_c || !mod_c) {
+		result = make_text_error_json(env, "Out of memory");
+		goto cleanup;
+	}
+	rc = nextsu_boot_patch_file(in_c, out_c, loader_c, mod_c,
+				    target_c, hint_c, &res, err, sizeof(err));
+	if (rc != 0) {
+		result = make_text_error_json(env,
+					      err[0] ? err : "patch failed");
+		goto cleanup;
+	}
+	jb_append(&b, "{\"ok\":true,");
+	append_patch_result_fields(&b, &res);
+	jb_append(&b, "}");
+	result = jbuf_to_jstring(env, &b);
+
+cleanup:
+	free(in_c);
+	free(out_c);
+	free(loader_c);
+	free(mod_c);
+	free(target_c);
+	free(hint_c);
+	return result;
 }

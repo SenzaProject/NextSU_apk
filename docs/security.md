@@ -10,8 +10,10 @@ a daily-use device.
 | Component | Trust level | Notes |
 | --- | --- | --- |
 | Kernel module | Fully trusted | Runs in kernel context; can patch syscalls |
+| Patched boot image and loader init | Fully trusted | Runs as `/init` before Android policy; only flash images you produced/trust |
 | Manager signing key | Fully trusted | Anyone holding it can build an authenticated manager |
 | Manager APK | Trusted only after 3-factor authentication | Package name + uid registration + certificate pin |
+| Boot images fed to the patcher | Untrusted input | Parsed in the unprivileged manager app; malformed inputs must be rejected |
 | Allowlisted apps | Trusted for `su` | Receive the `su` redirect; see user/profile scope caveats |
 | `nextsud` socket clients | Root | Socket is root-only (`0600`) on Android |
 | Module ZIPs and scripts | Root-equivalent at install/run | Install only from sources you trust |
@@ -101,6 +103,47 @@ committed back and a `DENIED` log entry is emitted.
 * `su` mode itself checks `geteuid() == 0`; the root credential is granted by
   the kernel redirect, not by the binary being setuid.
 
+## Boot image patcher and loader
+
+The patcher and loader are local, unprivileged tooling that prepares a boot
+image; they do not grant privilege by themselves. Their security properties:
+
+* **No in-place or implicit flashing.** `nextsu_boot_patch_file()` refuses an
+  output path that resolves to the input file, and the Install screen writes
+  only to app cache and `Download/NextSU/`. It never invokes fastboot or
+  writes block devices. Flashing the result is an explicit user action.
+* **Untrusted image parsing.** Boot headers and ramdisks selected by the user
+  are parsed inside the unprivileged app process (or host CLI). Parsers use
+  explicit bounds checks, reject malformed headers/cpio entries, and enforce
+  size limits (1 GiB image, 4 MiB loader, 128 MiB module, 512 MiB ramdisk
+  output). This code is covered by host tests including corrupt LZ4 input and
+  malformed images, but has not been fuzzed.
+* **Payload validation.** The patcher verifies that the loader is an AArch64
+  executable ELF without `PT_INTERP` and the module is a relocatable AArch64
+  ELF before injecting them. It does not cryptographically verify the payload;
+  the loader and modules come from the APK's `assets/` and are protected by
+  Android's APK signature verification, or from files the user explicitly
+  passes to the CLI.
+* **The loader is trusted boot code.** Once flashed, `/init` is the NextSU
+  loader and `/nextsu/nextsu.ko` is loaded before Android's SELinux policy.
+  Treat a patched boot image with the same care as a custom kernel. The
+  loader only reads the module, calls `finit_module()`, writes a status line
+  and execs the preserved original init; module loading failure is non-fatal.
+* **Boot integrity / AVB.** Patching changes the boot image and invalidates
+  its verified-boot signature (v4 boot signatures are stripped and v0–v2 hashes
+  recalculated). The patcher does not re-sign with AVB keys or modify
+  `vbmeta`. Verified boot must be disabled or the image re-signed with the
+  device's keys by the user; check the warning returned by `inspect`/`patch`.
+* **KMI/asset consistency.** The patcher checks that a chosen target's Linux
+  series matches the kernel series detected in the image or `/proc/version`
+  hint, reducing the chance of loading an incompatible module. It does not
+  inspect vendor kernel symbol versions; a module may still be rejected by
+  `finit_module()` at boot.
+* **Module signing.** The loader does not bypass kernel module signature
+  enforcement, lockdown, or `CONFIG_MODULES=n`. On stock GKI kernels an
+  unsigned external module will typically be rejected (`module_rejected` in
+  `/nextsu/loader.status`); the original init still runs.
+
 ## `nextsud` and modules
 
 * The control socket `<root>/run/nextsud.sock` is created root-only (`0600`)
@@ -124,10 +167,11 @@ committed back and a `DENIED` log entry is emitted.
 * Disabling seccomp filters for `su`.
 * Per-app root profiles and per-user/profile allowlist entries.
 * Hiding the kernel module or its syscall patches from detection tools.
-* Verified boot / AVB integration; flashing an unsigned or custom boot image
-  may require unlocking your bootloader and will trip device integrity checks.
+* Verified boot / AVB signing; flashing a patched boot image may require
+  unlocking your bootloader and will trip device integrity checks.
 * Other architectures (only arm64 is supported).
-* Automatic patching of stock vendor boot images.
+* Flashing devices automatically, or patching `vendor_boot`/recovery images,
+  zstd-compressed ramdisks or OEM-proprietary boot formats.
 
 ## Reporting
 

@@ -11,9 +11,12 @@ KernelSU and shares no source code with it.
 · [github.com/SenzaProject/NextSU_apk](https://github.com/SenzaProject/NextSU_apk)
 
 > **Status: v0.1.0, experimental.** The kernel module, userspace tools,
-> Android manager and test suite build and pass host tests. On-device kernel
-> testing and boot-image integration must be done by you on your own device
-> (see [docs/installation.md](docs/installation.md)).
+> boot loader, boot-image patcher, Android manager and test suite build and
+> pass host tests. The manager's **Install** screen can detect the KMI and
+> patch a `boot.img`/`init_boot.img` into `Download/NextSU` on-device, but no
+> physical device boot or flashing validation has been performed. On-device
+> testing and backups are your responsibility (see
+> [docs/installation.md](docs/installation.md)).
 
 ---
 
@@ -22,12 +25,14 @@ KernelSU and shares no source code with it.
 | Layer | Component | Purpose |
 | --- | --- | --- |
 | Kernel | `nextsu.ko` (or in-tree) | Supercall fd, app-ID allowlist, cert-pinned manager authentication, `su` redirect, in-kernel audit ring |
+| Boot loader | `nextsu-init` (APK asset, ramdisk `/init`) | Freestanding static AArch64 ELF: loads `/nextsu/nextsu.ko` with `finit_module()` at boot, logs status, then `execve`s preserved `/init.nextsu.orig` |
+| Boot image patcher | `patcher/`, Manager **Install** screen, `nextsu-boot-patch` CLI | Detects KMI, injects loader + module into `boot.img`/`init_boot.img` ramdisk, repacks; host CLI and JNI library |
 | Userspace client | `libnextsu` | Small C library wrapping the `prctl` bootstrap and supercall ioctls |
 | CLI / `su` | `nextsu` | `info`, `status`, `allow`, `log`, `module`, and `su` compatibility mode |
 | Daemon | `nextsud` | Root-only control socket, safe module ZIP install, enable/disable/remove, boot-stage runner |
-| Manager app | `NextSU Manager` (`com.nextsu.manager`) | Android UI for kernel status, allowlist editing and audit log viewing |
-| Tooling | `tools/`, `scripts/` | APK signing-certificate pin extractor, APK builder, kernel module and Android userspace builders |
-| Tests | `userspace/tests/` | Host tests for SHA-256, `libnextsu`, `nextsud`, ZIP hardening, CLI and daemon protocol |
+| Manager app | `NextSU Manager` (`com.nextsu.manager`) | Android UI for kernel status, allowlist editing, audit log viewing and on-device boot-image installation |
+| Tooling | `tools/`, `scripts/` | APK signing-certificate pin extractor, APK builder, kernel module, loader and Android userspace builders |
+| Tests | `userspace/tests/`, `patcher/tests/`, `loader/tests/` | Host tests for SHA-256, `libnextsu`, `nextsud`, ZIP hardening, CLI/daemon protocol, boot image patching and loader boot chaining |
 
 ### How it works in one picture
 
@@ -59,6 +64,10 @@ KernelSU and shares no source code with it.
   trusted callers (uid 0, allowlisted app IDs, or the verified manager). Metadata
   syscalls (`access`, `faccessat`, `faccessat2`, `newfstatat`, `statx`,
   `readlinkat`) hide and emulate the NextSU binary for those callers.
+* If you flash a patched boot image, the ramdisk's `/init` becomes the NextSU
+  loader: it best-effort loads `/nextsu/nextsu.ko` with `finit_module()`, writes
+  `/nextsu/loader.status` / `/dev/kmsg`, and always executes the preserved
+  `/init.nextsu.orig` so Android still boots.
 
 See [docs/architecture.md](docs/architecture.md) and
 [docs/protocol.md](docs/protocol.md) for the full design.
@@ -76,6 +85,8 @@ userspace/
   nextsud/                    Root daemon, module installer, boot-stage runner
   tests/                      Host-side C, shell and Python tests
 manager/                      Android manager app (plain Java + JNI, no Gradle)
+loader/                       Freestanding arm64 boot loader init + host tests
+patcher/                      Clean-room boot image patcher library, CLI, host tests
 tools/                        APK signing-certificate pin extractor
 scripts/                      Reproducible build helpers
 docs/                         Architecture, protocol, security, building, installation
@@ -101,6 +112,9 @@ Expected output ends with:
 test_nextsu_core: all tests passed
 test_nextsud_core: all tests passed
 test_daemon.py: all tests passed
+patcher tests: all passed
+patcher CLI tests: all passed
+loader host tests: all passed
 ```
 
 ### Build the manager APK
@@ -127,6 +141,17 @@ export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018
 `manager/keys/manager.p12` (ignored by git). **Never commit signing keys.**
 For release builds provide `NEXTSU_KEYSTORE`, `NEXTSU_KEYSTORE_PASS` and
 `NEXTSU_KEY_ALIAS`; the same certificate pin must then be embedded in the kernel.
+
+The APK build also compiles the boot image patcher into the JNI library,
+builds the arm64 loader init with the NDK, and bundles
+`assets/loader/nextsu-init` plus any `nextsu-<target>.ko` files found in
+`NEXTSU_MODULE_DIR` (default `dist/kernels/`). Missing modules are skipped
+with a warning; the CI release APK bundles all nine. To rebuild locally with
+all target modules:
+
+```sh
+NEXTSU_MODULE_DIR=$PWD/dist/kernels ./scripts/build-manager.sh
+```
 
 The pin can be recomputed independently at any time:
 
@@ -196,6 +221,32 @@ from `android.googlesource.com` and cached; `make android-kernels` is a
 shorthand for the same script. See [docs/building.md](docs/building.md) and
 [docs/compatibility.md](docs/compatibility.md).
 
+### Build the boot loader and boot-image patcher
+
+```sh
+make loader                     # loader/build-android/nextsu-init (needs NDK)
+make patcher                    # patcher/build/libnextsu_patch.a + nextsu-boot-patch
+make -C patcher test            # patcher host tests (also run by make test)
+```
+
+Host-side patch of a boot image (same library as the APK Install screen):
+
+```sh
+./patcher/build/nextsu-boot-patch targets
+./patcher/build/nextsu-boot-patch inspect boot.img
+./patcher/build/nextsu-boot-patch patch \
+  --loader loader/build-android/nextsu-init \
+  --module dist/kernels/nextsu-android16-6.12.ko \
+  --target android16-6.12 boot.img boot-nextsu.img
+```
+
+Supported inputs are Android boot headers v0–v4 and `init_boot.img`, with
+gzip, LZ4-legacy or uncompressed newc/crc cpio ramdisks. The patcher validates
+the loader/module ELF formats, checks target series consistency, preserves the
+original init as `/init.nextsu.orig`, installs `/nextsu/nextsu.ko`, strips v4
+boot signatures with a warning, and refuses in-place overwrites. See
+[docs/building.md](docs/building.md#build-the-boot-image-patcher).
+
 ### Cross-compile userspace for Android arm64
 
 ```sh
@@ -208,17 +259,34 @@ export ANDROID_NDK_HOME=/path/to/android-ndk
 
 ### What to do on a device
 
-1. Integrate/build the kernel (in-tree or as a module) with the certificate pin
-   matching the APK you will install, then flash the resulting boot image using
-   your device's normal kernel installation process.
-2. Install the signed manager APK and push the cross-compiled `nextsu` and
-   `nextsud` binaries. NextSU expects:
-   * `/data/adb/nextsu/bin/nextsu`
-   * `/data/adb/nextsu/bin/nextsud`
-   * `nextsu` executable by the manager/su caller (typically mode `0755`)
-   * `nextsud` root-only, started by your init service
-3. The manager opens the kernel supercall, displays status, and edits the
-   allowlist. Module management stays root-only via `nextsu module` / `nextsud`.
+There are two ways to get the kernel side onto the device:
+
+* **In-tree kernel** — integrate the module into your kernel build with the
+  certificate pin matching the APK, then flash the resulting boot image with
+  your device's normal kernel installation process. No loader or Install screen
+  patching is needed on this path.
+* **External module + patched ramdisk** — build `nextsu.ko` with your pin,
+  rebuild the APK with those modules bundled (`NEXTSU_MODULE_DIR=dist/kernels`),
+  install the APK and push `nextsu`/`nextsud`. Open the **Install** card, pick
+  the stock `boot.img` (Android 12 and older) or `init_boot.img` (Android 13+
+  split boot), confirm the detected KMI/module, and patch it. The result is
+  saved to `Download/NextSU/`; flash it manually with fastboot/recovery. The
+  loader at `/init` loads `/nextsu/nextsu.ko` best-effort and then runs the
+  original init. Back up your stock image; AVB may need re-signing or
+  verification disabled, and stock GKI kernels may reject unsigned modules
+  (check `/nextsu/loader.status` or `dmesg | grep nextsu-loader`).
+
+NextSU expects these userspace files on the device:
+
+* `/data/adb/nextsu/bin/nextsu`
+* `/data/adb/nextsu/bin/nextsud`
+* `nextsu` executable by the manager/su caller (typically mode `0755`)
+* `nextsud` root-only, started by your init service (the loader does not start
+  the daemon or run module scripts)
+
+The manager opens the kernel supercall, displays status, edits the allowlist,
+and can patch boot images. Module management stays root-only via `nextsu
+module` / `nextsud`. The host `nextsu-boot-patch` CLI works offline too (see above).
 
 Full details, boot-script snippets and a manual smoke test are in
 [docs/installation.md](docs/installation.md). **The authors cannot flash or test
@@ -236,11 +304,17 @@ responsibility.**
 * **UID allowlist**: add an app by full UID or app ID (the app ID is stored),
   remove an allowlisted app.
 * **Audit log**: view the most recent in-kernel events, reload, or clear them.
+* **Boot image installer**: pick a `boot.img`/`init_boot.img` via the system
+  file picker, inspect header/ramdisk details and auto-detected KMI, optionally
+  choose another KMI target, patch with the bundled loader and module, and save
+  the result to `Download/NextSU/`. It never flashes the device.
 * **Setup dialog**: shows this APK's first-signer certificate SHA-256 so it can
   be copied into the kernel build configuration.
 
-No Android permissions are requested. The app only talks to the NextSU kernel
-supercall through JNI.
+The only Android permission is `WRITE_EXTERNAL_STORAGE` with
+`maxSdkVersion=28`, used on Android 9 to save patched images; Android 10+ uses
+MediaStore without permissions. The app has no network access. All kernel and
+patcher calls run on background executors via JNI.
 
 ### `nextsu` CLI
 
@@ -341,9 +415,13 @@ Read [docs/security.md](docs/security.md) before using NextSU on a daily device.
   Kconfig). See [docs/compatibility.md](docs/compatibility.md).
 * **Android**: Android 9+ userspace (API 28+); manager app minSdk 28, targetSdk
   35, JNI compiled for arm64-v8a with 16 KB page-size ELF alignment.
+* **Boot image patching**: Android boot header v0–v4 and `init_boot.img` with
+  gzip, LZ4-legacy or uncompressed newc/crc cpio ramdisks; arm64 static loader
+  and relocatable module. `vendor_boot`/recovery images and zstd ramdisks are
+  not supported, and the app does not flash or re-sign AVB.
 * **Not yet implemented**: SELinux policy injection/domain transition, seccomp
   disabling, per-app profiles, x86_64/riscv support, module overlay mounting,
-  manager-side module management, automatic patching of stock boot images.
+  manager-side module management, automatic flashing or AVB signing.
 
 ---
 
@@ -364,7 +442,14 @@ The host suite covers:
   success/failure cleanup, boot-stage execution;
 * end-to-end daemon socket and CLI tests, including permissions (`0700`
   run/log directories, `0600` socket), protocol errors, stock-kernel fallback
-  and `su` environment sanitisation.
+  and `su` environment sanitisation;
+* boot-image patcher tests: SHA-1, gzip/LZ4-legacy/uncompressed ramdisk
+  round-trips and corrupt-input rejection, cpio newc/crc handling, boot headers
+  v0–v4 including DTBO/DTB/SHA-1/v4 signatures, KMI detection (plain and
+  gzip/LZ4-legacy compressed kernels, init_boot hint), ELF/target/in-place
+  error paths, and a synthetic end-to-end CLI patch test;
+* loader host tests (x86_64 build with path overrides): module load status,
+  missing/rejected module fallback, init chaining with argv/envp preservation.
 
 Kernel changes are verified by cross-compiling the module against every ACK
 branch in `scripts/android-kernel-targets.txt`; on-device tests are still
@@ -377,15 +462,22 @@ required for each target kernel/device.
 `.github/workflows/ci.yml` runs on every push to `main`/`master`, on pull
 requests, and on manual dispatch:
 
-1. **Host tests** — `make test` on Ubuntu.
-2. **Android build** — builds `nextsu`, `nextsud`, `libnextsu.a` and the
-   manager APK (using a throwaway key unless repository secrets provide a
-   release keystore), then exports the manager certificate pin.
-3. **Kernel matrix** — one job per supported ACK target builds
-   `nextsu-<target>.ko` with that run's manager certificate pin embedded.
-4. **Automatic rolling release** — when a push to `main`/`master` passes all
+1. **Host tests** — `make test` on Ubuntu, covering userspace, patcher and
+   loader host suites.
+2. **Prepare signing** — selects a release keystore from repository secrets,
+   or generates a throwaway development keystore artifact for the run, and
+   exports its certificate SHA-256 as the run's pin.
+3. **Android build** — builds `nextsu`, `nextsud` and `libnextsu.a` for arm64.
+4. **Kernel matrix** — one job per supported ACK target builds
+   `nextsu-<target>.ko` with that run's certificate pin embedded and verifies
+   the embedded package/pin strings.
+5. **Manager APK** — builds the APK with the downloaded modules bundled as
+   assets (plus the loader), and verifies the signing pin, loader asset and
+   every bundled module byte-for-byte.
+6. **Automatic rolling release** — when a push to `main`/`master` passes all
    jobs, CI automatically refreshes the `latest` prerelease with the APK,
-   arm64 binaries, all nine kernel modules and `SHA256SUMS`.
+   `manager-cert.sha256`, arm64 binaries, all nine kernel modules and
+   `SHA256SUMS`.
 
 Fork pull requests get read-only tokens and never publish releases. To use a
 production signing key in CI, add repository secrets `NEXTSU_KEYSTORE_B64`

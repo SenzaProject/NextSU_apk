@@ -47,6 +47,37 @@
 #define NEXTSU_LOGTAG "nextsu: "
 
 /* ------------------------------------------------------------------ */
+/* gki.c - symbols outside the frozen GKI KMI, resolved at runtime     */
+/* ------------------------------------------------------------------ */
+
+/*
+ * android12-5.10 and android13-5.10 GKI kernels trim exports that are not
+ * on the KMI symbol list, so a loadable module cannot link to these.
+ */
+#if defined(MODULE) && LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0)
+#define NEXTSU_RUNTIME_SYMBOLS 1
+
+int nextsu_gki_init(void);
+int nextsu_commit_creds(struct cred *new);
+struct cred *nextsu_prepare_kernel_cred(struct task_struct *daemon);
+const struct cred *nextsu_override_creds(const struct cred *new);
+void nextsu_revert_creds(const struct cred *old);
+ssize_t nextsu_kernel_read(struct file *file, void *buf, size_t n,
+			   loff_t *pos);
+ssize_t nextsu_kernel_write(struct file *file, const void *buf, size_t n,
+			    loff_t *pos);
+
+#ifndef NEXTSU_GKI_IMPLEMENTATION
+#define commit_creds		nextsu_commit_creds
+#define prepare_kernel_cred	nextsu_prepare_kernel_cred
+#define override_creds		nextsu_override_creds
+#define revert_creds		nextsu_revert_creds
+#define kernel_read		nextsu_kernel_read
+#define kernel_write		nextsu_kernel_write
+#endif
+#endif
+
+/* ------------------------------------------------------------------ */
 /* memory.c - kallsyms lookup and kernel text/data patching            */
 /* ------------------------------------------------------------------ */
 

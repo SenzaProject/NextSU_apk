@@ -173,6 +173,12 @@ fetch_branch() {
 	: > "$src/.nextsu-ack-ready"
 }
 
+# Branches built as real GKI modules (MODVERSIONS + CFI + official CRCs).
+# Other branches are still only compile checks.
+is_gki_kmi() {
+	[ "$1" = android12-5.10 ]
+}
+
 prepare_kernel() {
 	ksrc=$1
 	kout=$2
@@ -185,15 +191,26 @@ prepare_kernel() {
 	mkdir -p "$kout"
 	echo "==> Configuring kernel build tree for $branch ($kout)" >&2
 	log="$kout/nextsu-prepare.log"
+	defconfig=defconfig
+	if is_gki_kmi "$branch"; then
+		defconfig=gki_defconfig
+	fi
 	# Extra make variables are intentionally word-split, as in build-module.sh.
 	# shellcheck disable=SC2086
-	if ! make -C "$ksrc" O="$kout" ARCH=arm64 $MAKEARGS defconfig >"$log" 2>&1; then
+	if ! make -C "$ksrc" O="$kout" ARCH=arm64 $MAKEARGS "$defconfig" >"$log" 2>&1; then
 		tail -n 60 "$log" >&2
 		die "defconfig failed for $branch"
 	fi
-	"$ksrc/scripts/config" --file "$kout/.config" \
-		-e MODULES -e MODULE_UNLOAD -e KPROBES -e KALLSYMS -e KALLSYMS_ALL \
-		-d MODVERSIONS -d DEBUG_INFO_BTF
+	if is_gki_kmi "$branch"; then
+		# Keep every ABI-relevant option of the shipping GKI kernel. ThinLTO
+		# only lowers build memory; CFI and struct layouts are unchanged.
+		"$ksrc/scripts/config" --file "$kout/.config" \
+			-d LTO_CLANG_FULL -e LTO_CLANG_THIN -d DEBUG_INFO
+	else
+		"$ksrc/scripts/config" --file "$kout/.config" \
+			-e MODULES -e MODULE_UNLOAD -e KPROBES -e KALLSYMS \
+			-e KALLSYMS_ALL -d MODVERSIONS -d DEBUG_INFO_BTF
+	fi
 	# shellcheck disable=SC2086
 	if ! make -C "$ksrc" O="$kout" ARCH=arm64 $MAKEARGS olddefconfig >>"$log" 2>&1; then
 		tail -n 60 "$log" >&2
@@ -205,6 +222,13 @@ prepare_kernel() {
 		modules_prepare >>"$log" 2>&1; then
 		tail -n 80 "$log" >&2
 		die "modules_prepare failed for $branch (full log: $log)"
+	fi
+	if is_gki_kmi "$branch"; then
+		grep -q '^CONFIG_CFI_CLANG=y' "$kout/.config" ||
+			die "CFI got disabled for $branch; check the clang version"
+		python3 "$ROOT/tools/gki_symvers.py" \
+			"$ksrc/android/abi_gki_aarch64.xml" "$kout/Module.symvers" ||
+			die "could not generate Module.symvers for $branch"
 	fi
 	: > "$kout/.nextsu-prepared"
 }
@@ -230,6 +254,12 @@ for t in $TARGETS; do
 		fetch_branch "$branch"
 		src="$SRC_ROOT/$branch"
 		kout="$WORK/$branch"
+		if is_gki_kmi "$branch"; then
+			# Same define as the official GKI build.config.
+			export KCFLAGS=-D__ANDROID_COMMON_KERNEL__
+		else
+			unset KCFLAGS
+		fi
 		prepare_kernel "$src" "$kout" "$branch"
 		echo "==> Building $t: nextsu.ko against $branch (Linux $series)"
 		if [ -n "$CERT" ]; then

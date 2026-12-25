@@ -27,4 +27,13 @@ final class NextSuNative {
     static native int nativeClearLogs(int fd);
 
     static native String nativeErrorString(int code);
+
+    // Boot image patcher bridge used by the Install screen.
+    static native String nativeGetTargetsJson();
+
+    static native String nativeInspectBoot(String path, String hintRelease);
+
+    static native String nativePatchBoot(String inputPath, String outputPath,
+            String loaderPath, String modulePath, String target,
+            String hintRelease);
 }

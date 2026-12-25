@@ -26,12 +26,19 @@ static int __init nextsu_init(void)
 	int ret;
 
 	nextsu_log_init();
-	nextsu_allowlist_init();
-	nextsu_manager_init();
 
+	/* Symbol resolution comes first: the init calls below may need it. */
 	ret = nextsu_memory_init();
 	if (ret)
-		goto err_allowlist;
+		return ret;
+#ifdef NEXTSU_RUNTIME_SYMBOLS
+	ret = nextsu_gki_init();
+	if (ret)
+		return ret;
+#endif
+
+	nextsu_allowlist_init();
+	nextsu_manager_init();
 
 	ret = nextsu_syscall_hooks_init();
 	if (ret)
@@ -60,6 +67,8 @@ module_init(nextsu_init);
 module_exit(nextsu_exit);
 
 MODULE_LICENSE("GPL");
+/* filp_open() lives in this namespace on Android GKI kernels. */
+MODULE_IMPORT_NS(ANDROID_GKI_VFS_EXPORT_ONLY);
 MODULE_AUTHOR("NextSU contributors");
 MODULE_DESCRIPTION(NEXTSU_MODULE_DESC);
 MODULE_SOFTDEP("pre: kallsyms");

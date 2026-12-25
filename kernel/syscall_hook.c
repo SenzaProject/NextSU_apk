@@ -135,7 +135,7 @@ static long __nocfi nextsu_sys_prctl(const struct pt_regs *regs)
 /* execve / execveat: su compatibility redirect                        */
 /* ------------------------------------------------------------------ */
 
-static long nextsu_su_redirect(const struct pt_regs *regs, bool is_execveat,
+static long __nocfi nextsu_su_redirect(const struct pt_regs *regs, bool is_execveat,
 			       u32 caller_uid, syscall_fn_t orig)
 {
 	struct pt_regs r;
@@ -261,7 +261,7 @@ static bool nextsu_is_trusted_su_path(const char __user *filename)
 	       nextsu_uid_trusted(__kuid_val(current_uid()));
 }
 
-static long nextsu_sys_faccessat(const struct pt_regs *regs)
+static long __nocfi nextsu_sys_faccessat(const struct pt_regs *regs)
 {
 	const char __user *filename = (const char __user *)regs->regs[1];
 	int mode = (int)regs->regs[2];
@@ -274,7 +274,7 @@ static long nextsu_sys_faccessat(const struct pt_regs *regs)
 }
 
 #ifdef __NR_faccessat2
-static long nextsu_sys_faccessat2(const struct pt_regs *regs)
+static long __nocfi nextsu_sys_faccessat2(const struct pt_regs *regs)
 {
 	const char __user *filename = (const char __user *)regs->regs[1];
 	int mode = (int)regs->regs[2];
@@ -289,7 +289,7 @@ static long nextsu_sys_faccessat2(const struct pt_regs *regs)
 }
 #endif
 
-static long nextsu_sys_newfstatat(const struct pt_regs *regs)
+static long __nocfi nextsu_sys_newfstatat(const struct pt_regs *regs)
 {
 	const char __user *filename = (const char __user *)regs->regs[1];
 	struct nextsu_root_scope scope;
@@ -316,7 +316,7 @@ static long nextsu_sys_newfstatat(const struct pt_regs *regs)
 	return ret;
 }
 
-static long nextsu_sys_statx(const struct pt_regs *regs)
+static long __nocfi nextsu_sys_statx(const struct pt_regs *regs)
 {
 	const char __user *filename = (const char __user *)regs->regs[1];
 	struct nextsu_root_scope scope;
@@ -343,7 +343,7 @@ static long nextsu_sys_statx(const struct pt_regs *regs)
 	return ret;
 }
 
-static long nextsu_sys_readlinkat(const struct pt_regs *regs)
+static long __nocfi nextsu_sys_readlinkat(const struct pt_regs *regs)
 {
 	const char __user *filename = (const char __user *)regs->regs[1];
 
