@@ -12,6 +12,8 @@
  * See Documentation/nextsu in the repository for architecture, threat
  * model and build instructions.
  */
+#include <linux/version.h>
+#include <linux/stringify.h>
 #include "nextsu.h"
 
 #include <linux/init.h>
@@ -68,7 +70,11 @@ module_exit(nextsu_exit);
 
 MODULE_LICENSE("GPL");
 /* filp_open() lives in this namespace on Android GKI kernels. */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0)
+MODULE_IMPORT_NS(__stringify(ANDROID_GKI_VFS_EXPORT_ONLY));
+#else
 MODULE_IMPORT_NS(ANDROID_GKI_VFS_EXPORT_ONLY);
+#endif
 MODULE_AUTHOR("NextSU contributors");
 MODULE_DESCRIPTION(NEXTSU_MODULE_DESC);
 MODULE_SOFTDEP("pre: kallsyms");
