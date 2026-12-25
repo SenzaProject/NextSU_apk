@@ -11,6 +11,7 @@
 #ifdef NEXTSU_RUNTIME_SYMBOLS
 
 #include <linux/errno.h>
+#include <linux/uaccess.h>
 
 static typeof(&commit_creds) p_commit_creds;
 static typeof(&prepare_kernel_cred) p_prepare_kernel_cred;
@@ -18,6 +19,7 @@ static typeof(&override_creds) p_override_creds;
 static typeof(&revert_creds) p_revert_creds;
 static typeof(&kernel_read) p_kernel_read;
 static typeof(&kernel_write) p_kernel_write;
+static typeof(&__arch_copy_from_user) p___arch_copy_from_user;
 
 #define NEXTSU_RESOLVE(name)						\
 	do {								\
@@ -37,6 +39,7 @@ int nextsu_gki_init(void)
 	NEXTSU_RESOLVE(revert_creds);
 	NEXTSU_RESOLVE(kernel_read);
 	NEXTSU_RESOLVE(kernel_write);
+	NEXTSU_RESOLVE(__arch_copy_from_user);
 	return 0;
 }
 
@@ -70,6 +73,17 @@ ssize_t __nocfi nextsu_kernel_write(struct file *file, const void *buf,
 				    size_t n, loff_t *pos)
 {
 	return p_kernel_write(file, buf, n, pos);
+}
+
+/*
+ * Some vendor GKI kernels do not export this.  Provide a local definition so
+ * the inline copy_from_user() (which keeps access_ok/PAN handling) links to
+ * this trampoline instead of an unresolved kernel symbol.
+ */
+unsigned long __nocfi __arch_copy_from_user(void *to, const void __user *from,
+					    unsigned long n)
+{
+	return p___arch_copy_from_user(to, from, n);
 }
 
 #endif /* NEXTSU_RUNTIME_SYMBOLS */
