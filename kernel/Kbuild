@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Kbuild fragment for the NextSU kernel module. Can be used both in-tree
+# (drivers/nextsu) and as an external module (make -C $KDIR M=$PWD/kernel).
+
+ifdef CONFIG_NEXTSU
+obj-$(CONFIG_NEXTSU) += nextsu.o
+else
+# External module builds do not have CONFIG_NEXTSU defined.
+obj-m += nextsu.o
+endif
+
+nextsu-y := \
+	nextsu_main.o \
+	memory.o \
+	klog.o \
+	allowlist.o \
+	manager.o \
+	supercall.o \
+	creds.o \
+	syscall_hook.o \
+	sha256.o
+
+ifneq ($(wildcard $(src)/nextsu_build_config.h),)
+ccflags-y += -include $(src)/nextsu_build_config.h
+endif
+ccflags-y += -I$(src)/../include -I$(src)

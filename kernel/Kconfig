@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: GPL-2.0-only
+menuconfig NEXTSU
+	tristate "NextSU kernel support (root manager)"
+	depends on ARM64
+	depends on MODULES || NEXTSU=y
+	select KPROBES
+	select KALLSYMS
+	select KALLSYMS_ALL
+	help
+	  NextSU is a kernel-based root manager. It provides a small
+	  supercall interface (prctl + anonymous fd) for the manager app,
+	  an in-kernel UID allowlist and a compatibility redirect from
+	  /system/bin/su to /data/adb/nextsu/bin/nextsu.
+
+	  The module is designed for arm64 kernels from 5.10 through
+	  6.18. For details see Documentation in the NextSU repository.
+
+if NEXTSU
+
+config NEXTSU_MANAGER_PACKAGE
+	string "Manager package name"
+	default "com.nextsu.manager"
+	help
+	  Android package name of the NextSU manager app. Only an app
+	  installed under this package name can be authenticated as the
+	  manager.
+
+config NEXTSU_MANAGER_CERT_SHA256
+	string "Manager signing certificate SHA-256 (hex, comma separated)"
+	default ""
+	help
+	  SHA-256 of the DER-encoded APK signing certificate used to sign
+	  the manager APK. Up to four hashes may be supplied separated by
+	  commas. Accepts optional colons. Leave empty to disable manager
+	  auto-authentication (root uid 0 remains able to use the control
+	  interface).
+
+	  Run tools/cert-sha256.sh path/to/manager.apk after building the
+	  app to compute the value.
+
+config NEXTSU_ALLOWLIST_PERSIST
+	bool "Persist allowlist to /data/adb/nextsu/allowlist"
+	default y
+	help
+	  Store the UID allowlist in /data/adb/nextsu/allowlist so it
+	  survives reboots. The file is read lazily on first use.
+
+config NEXTSU_SECURITY_LOG
+	bool "Log su redirects and denials to the kernel ring buffer"
+	default y
+	help
+	  Emit short pr_info()/pr_warn() messages when su compatibility
+	  redirects are granted or denied.
+
+endif # NEXTSU

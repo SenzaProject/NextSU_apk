@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-2.0-only -->
+<resources>
+    <color name="bg">#FF0A0F14</color>
+    <color name="surface">#FF141C26</color>
+    <color name="accent">#FF6EE7A8</color>
+</resources>

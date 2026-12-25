@@ -1,0 +1,258 @@
+# SPDX-License-Identifier: GPL-2.0-only
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  host-tests:
+    name: Host build and tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential zlib1g-dev python3
+      - name: Build and run host tests
+        run: make test
+
+  plan-kernels:
+    name: Plan Android kernel matrix
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: set
+        name: Read supported target list
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+
+          rows = []
+          with open("scripts/android-kernel-targets.txt", encoding="utf-8") as f:
+              for line in f:
+                  line = line.rstrip("\n")
+                  if not line or line.startswith("#"):
+                      continue
+                  parts = line.split("\t")
+                  target, branch, series = parts[0], parts[1], parts[2]
+                  rows.append({"target": target, "branch": branch, "series": series})
+          print("matrix=" + json.dumps(rows, separators=(",", ":")))
+          PY
+
+  android-build:
+    name: Android arm64 userspace + manager APK
+    runs-on: ubuntu-latest
+    outputs:
+      cert_pin: ${{ steps.pin.outputs.cert_pin }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zip unzip
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Prepare Android SDK, NDK and D8/R8
+        run: |
+          set -eu
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+
+          NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}"
+          if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then
+            NDK=$(ls -d "$SDK"/ndk/* 2>/dev/null | sort -V | tail -n 1 || true)
+          fi
+          if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then
+            SDKMGR=$(ls "$SDK"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | tail -n 1 || true)
+            [ -n "$SDKMGR" ] || { echo "sdkmanager not found" >&2; exit 1; }
+            yes | "$SDKMGR" --licenses >/dev/null || true
+            "$SDKMGR" "ndk;27.2.12479018"
+            NDK="$SDK/ndk/27.2.12479018"
+          fi
+          echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
+
+          JAR=$(find "$SDK/platforms" -maxdepth 2 -name android.jar 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -z "$JAR" ]; then
+            SDKMGR=$(ls "$SDK"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | tail -n 1 || true)
+            yes | "$SDKMGR" --licenses >/dev/null || true
+            "$SDKMGR" "platforms;android-35"
+            JAR="$SDK/platforms/android-35/android.jar"
+          fi
+          [ -f "$JAR" ] || { echo "android.jar not found" >&2; exit 1; }
+          echo "ANDROID_JAR=$JAR" >> "$GITHUB_ENV"
+
+          R8=$(find "$SDK/build-tools" -maxdepth 3 -name d8.jar 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -z "$R8" ]; then
+            R8="$RUNNER_TEMP/r8.jar"
+            curl -fsSL -o "$R8" \
+              https://dl.google.com/dl/android/maven2/com/android/tools/r8/9.6.3/r8-9.6.3.jar
+          fi
+          echo "R8_JAR=$R8" >> "$GITHUB_ENV"
+      - name: Build Android arm64 userspace
+        run: ./scripts/build-userspace-android.sh
+      - name: Configure optional release keystore
+        env:
+          NEXTSU_KEYSTORE_B64: ${{ secrets.NEXTSU_KEYSTORE_B64 }}
+          NEXTSU_KEYSTORE_PASS: ${{ secrets.NEXTSU_KEYSTORE_PASS }}
+          NEXTSU_KEY_ALIAS: ${{ secrets.NEXTSU_KEY_ALIAS }}
+        run: |
+          set -eu
+          if [ -n "${NEXTSU_KEYSTORE_B64:-}" ]; then
+            mkdir -p "$RUNNER_TEMP/keys"
+            printf '%s' "$NEXTSU_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/keys/release.p12"
+            chmod 600 "$RUNNER_TEMP/keys/release.p12"
+            {
+              echo "NEXTSU_KEYSTORE=$RUNNER_TEMP/keys/release.p12"
+              echo "NEXTSU_KEYSTORE_PASS=${NEXTSU_KEYSTORE_PASS:-nextsu-dev-pass}"
+              echo "NEXTSU_KEY_ALIAS=${NEXTSU_KEY_ALIAS:-nextsu}"
+            } >> "$GITHUB_ENV"
+            echo "Using release keystore from repository secrets."
+          else
+            echo "No NEXTSU_KEYSTORE_B64 secret; using a throwaway development key."
+          fi
+      - name: Build manager APK
+        run: ./scripts/build-manager.sh
+      - name: Export certificate pin
+        id: pin
+        run: |
+          set -eu
+          PIN=$(cat manager/build/manager-cert.sha256)
+          echo "cert_pin=$PIN" >> "$GITHUB_OUTPUT"
+          echo "Manager certificate SHA-256: $PIN"
+      - name: Stage release files
+        run: |
+          set -eu
+          mkdir -p release
+          cp manager/build/NextSU-manager-*.apk release/
+          cp manager/build/manager-cert.sha256 release/
+          cp userspace/nextsu/build-android/nextsu release/nextsu-arm64
+          cp userspace/nextsud/build-android/nextsud release/nextsud-arm64
+          cp userspace/libnextsu/build-android/libnextsu.a release/libnextsu-arm64.a
+          ls -l release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nextsu-android-arm64-dev
+          if-no-files-found: error
+          path: release/
+
+  kernel-targets:
+    name: Kernel ${{ matrix.target }} (Linux ${{ matrix.series }})
+    needs: [plan-kernels, android-build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan-kernels.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install kernel build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison ca-certificates clang curl flex \
+            libelf-dev libssl-dev llvm lld make xz-utils python3
+      - name: Build nextsu.ko for ${{ matrix.target }}
+        env:
+          CERT_PIN: ${{ needs.android-build.outputs.cert_pin }}
+        run: |
+          set -eu
+          ./scripts/build-android-kernel.sh \
+            --target "${{ matrix.target }}" \
+            --fetch \
+            --src-root "$RUNNER_TEMP/ack-src" \
+            --work "$RUNNER_TEMP/ack-work" \
+            --out release \
+            --jobs "$(nproc)" \
+            --manager-package com.nextsu.manager \
+            --cert-sha256 "$CERT_PIN"
+      - name: Verify embedded pin and package
+        env:
+          CERT_PIN: ${{ needs.android-build.outputs.cert_pin }}
+        run: |
+          set -eu
+          ko="release/nextsu-${{ matrix.target }}.ko"
+          test -s "$ko"
+          grep -a -F -q 'com.nextsu.manager' "$ko"
+          grep -a -F -q "$CERT_PIN" "$ko"
+          ls -l "$ko"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nextsu-kernel-${{ matrix.target }}
+          if-no-files-found: error
+          path: release/nextsu-${{ matrix.target }}.ko
+
+  publish-release:
+    name: Update rolling GitHub release
+    needs: [host-tests, android-build, kernel-targets]
+    if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')) || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          pattern: nextsu-*
+          merge-multiple: true
+      - name: Generate checksums
+        run: |
+          set -eu
+          cd release-assets
+          ls -l
+          find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' |
+            sort | xargs sha256sum > SHA256SUMS
+          cat SHA256SUMS
+      - name: Publish rolling "latest" release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CERT_PIN: ${{ needs.android-build.outputs.cert_pin }}
+        run: |
+          set -eu
+          NOTES=$(cat <<EOF
+          Automated build of commit ${GITHUB_SHA} pushed to ${GITHUB_REF_NAME} by ${GITHUB_ACTOR}.
+
+          Contents:
+          - NextSU manager APK (com.nextsu.manager) and manager-cert.sha256
+          - Android arm64 userspace: nextsu, nextsud, libnextsu.a
+          - nextsu.ko for all supported Android Common Kernel targets:
+            android12-5.10, android13-5.10, android13-5.15, android14-5.15,
+            android14-6.1, android15-6.6, android15-6.12 (6.12 alias),
+            android16-6.12, android17-6.18
+          - SHA256SUMS
+
+          Manager certificate SHA-256 embedded in every kernel module:
+          ${CERT_PIN}
+
+          Workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
+
+          These are automated development artifacts. For production, build with
+          your own release keystore and rebuild the kernel with that pin. See
+          docs/installation.md for installation on a device.
+          EOF
+          )
+          if gh release view latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release delete latest --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
+          fi
+          gh release create latest release-assets/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "NextSU latest automated build" \
+            --prerelease \
+            --notes "$NOTES"

@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-2.0-only -->
+<resources>
+    <string name="app_name">NextSU</string>
+    <string name="subtitle">Kernel-level root, clean-room &#8226; v0.1</string>
+    <string name="refresh">Refresh</string>
+    <string name="status_title">Kernel status</string>
+    <string name="checking_kernel">Checking kernel supercall&#8230;</string>
+    <string name="kernel_unavailable">Kernel supercall unavailable</string>
+    <string name="help_button">Manager setup &amp; certificate pin</string>
+    <string name="status_kernel_line">ABI v%2$d &#8226; kernel version %1$s</string>
+    <string name="status_release_line">Kernel %1$s (%2$s)</string>
+    <string name="status_manager_registered">Manager registered (app ID %1$d)</string>
+    <string name="status_manager_not_detected">Manager package not detected in packages.list</string>
+    <string name="status_auth_on">authenticated manager</string>
+    <string name="status_auth_off">unauthenticated client</string>
+    <string name="status_features">Features: %1$s</string>
+    <string name="status_allow_count">Allowlisted app IDs: %1$d</string>
+    <string name="unknown">unknown</string>
+    <string name="none">none</string>
+
+    <string name="allowlist_title">UID allowlist</string>
+    <string name="allowlist_desc">Grant root to an app ID. Enter a full UID or an app ID; NextSU stores the app ID (UID mod 100000).</string>
+    <string name="allowlist_input_hint">UID or app ID (e.g. 10234)</string>
+    <string name="add">Allow</string>
+    <string name="remove">Remove</string>
+    <string name="allowlist_empty">No app IDs are allowlisted yet.</string>
+    <string name="allowlist_unavailable">Allowlist unavailable.</string>
+    <string name="allow_entry_title">App ID %1$d</string>
+    <string name="allow_entry_flags">flags %1$d &#8226; %2$s</string>
+    <string name="allow_flag_root">root (su)</string>
+    <string name="invalid_uid">Enter a UID or app ID</string>
+    <string name="invalid_uid_number">Not a valid number</string>
+    <string name="invalid_uid_range">UID must be between 1 and 4294967295</string>
+    <string name="invalid_appid_zero">App ID 0 (root/system) cannot be allowlisted</string>
+    <string name="add_success">Allowed app ID %1$d</string>
+    <string name="add_error_title">Could not add app ID</string>
+    <string name="remove_confirm_title">Remove app ID?</string>
+    <string name="remove_confirm_message">Revoke root permission from app ID %1$d? Running root shells are not killed.</string>
+    <string name="remove_success">Removed app ID %1$d</string>
+    <string name="remove_error_title">Could not remove app ID</string>
+    <string name="cancel">Cancel</string>
+    <string name="ok">OK</string>
+
+    <plurals name="allow_count">
+        <item quantity="one">%1$d entry</item>
+        <item quantity="other">%1$d entries</item>
+    </plurals>
+
+    <string name="logs_title">Audit log</string>
+    <string name="logs_subtitle">Most recent kernel events, newest first. Logs are held in memory and cleared on reboot.</string>
+    <string name="logs_reload">Reload</string>
+    <string name="logs_clear">Clear</string>
+    <string name="logs_empty">No log entries.</string>
+    <string name="logs_unavailable">Logs unavailable.</string>
+    <string name="clear_confirm_title">Clear audit log?</string>
+    <string name="clear_confirm_message">Erase all in-memory kernel log entries? This cannot be undone.</string>
+    <string name="clear_success">Log cleared</string>
+    <string name="clear_error_title">Could not clear log</string>
+
+    <string name="error_eacces">Permission denied: this app is not an authenticated NextSU manager.</string>
+    <string name="error_enoent">NextSU kernel support was not found.</string>
+    <string name="error_einval">The kernel rejected the request as invalid.</string>
+    <string name="error_enosys">The kernel does not implement this operation.</string>
+
+    <string name="setup_title">Manager authentication</string>
+    <string name="setup_message">NextSU trusts the manager only when all of these match:\n\n&#8226; package name: com.nextsu.manager\n&#8226; installed for the calling UID in /data/system/packages.list\n&#8226; APK Signature Scheme v2 first signer, pinned in the kernel at build time\n\nThis APK certificate SHA-256:\n%1$s\n\nBuild the kernel with CONFIG_NEXTSU_MANAGER_CERT_SHA256 set to this value. The same APK must also be installed on the device.\n\nModules, scripts and su shells are managed from the nextsu / nextsud CLI over adb or a root shell.</string>
+    <string name="cert_unavailable">certificate unavailable</string>
+    <string name="footer_note">NextSU is free software under GPL-2.0. Kernel changes require flashing a boot image built for your device.</string>
+</resources>

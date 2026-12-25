@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-2.0-only -->
+<resources>
+    <string name="app_name">NextSU</string>
+    <string name="subtitle">Root selevel kernel, clean-room &#8226; v0.1</string>
+    <string name="refresh">Muat ulang</string>
+    <string name="status_title">Status kernel</string>
+    <string name="checking_kernel">Memeriksa supercall kernel&#8230;</string>
+    <string name="kernel_unavailable">Supercall kernel tidak tersedia</string>
+    <string name="help_button">Penyiapan manager &amp; pin sertifikat</string>
+    <string name="status_kernel_line">ABI v%2$d &#8226; versi kernel %1$s</string>
+    <string name="status_release_line">Kernel %1$s (%2$s)</string>
+    <string name="status_manager_registered">Manager terdaftar (app ID %1$d)</string>
+    <string name="status_manager_not_detected">Paket manager tidak ditemukan di packages.list</string>
+    <string name="status_auth_on">manager terautentikasi</string>
+    <string name="status_auth_off">klien belum terautentikasi</string>
+    <string name="status_features">Fitur: %1$s</string>
+    <string name="status_allow_count">App ID dalam allowlist: %1$d</string>
+    <string name="unknown">tidak diketahui</string>
+    <string name="none">tidak ada</string>
+
+    <string name="allowlist_title">Allowlist UID</string>
+    <string name="allowlist_desc">Beri akses root ke sebuah app ID. Masukkan UID lengkap atau app ID; NextSU menyimpan app ID (UID mod 100000).</string>
+    <string name="allowlist_input_hint">UID atau app ID (contoh 10234)</string>
+    <string name="add">Izinkan</string>
+    <string name="remove">Hapus</string>
+    <string name="allowlist_empty">Belum ada app ID dalam allowlist.</string>
+    <string name="allowlist_unavailable">Allowlist tidak tersedia.</string>
+    <string name="allow_entry_title">App ID %1$d</string>
+    <string name="allow_entry_flags">flag %1$d &#8226; %2$s</string>
+    <string name="allow_flag_root">root (su)</string>
+    <string name="invalid_uid">Masukkan UID atau app ID</string>
+    <string name="invalid_uid_number">Bukan angka yang valid</string>
+    <string name="invalid_uid_range">UID harus antara 1 dan 4294967295</string>
+    <string name="invalid_appid_zero">App ID 0 (root/sistem) tidak dapat di-allowlist</string>
+    <string name="add_success">App ID %1$d diizinkan</string>
+    <string name="add_error_title">Gagal menambah app ID</string>
+    <string name="remove_confirm_title">Hapus app ID?</string>
+    <string name="remove_confirm_message">Cabut izin root dari app ID %1$d? Shell root yang sedang berjalan tidak dihentikan.</string>
+    <string name="remove_success">App ID %1$d dihapus</string>
+    <string name="remove_error_title">Gagal menghapus app ID</string>
+    <string name="cancel">Batal</string>
+    <string name="ok">OK</string>
+
+    <plurals name="allow_count">
+        <item quantity="one">%1$d entri</item>
+        <item quantity="other">%1$d entri</item>
+    </plurals>
+
+    <string name="logs_title">Log audit</string>
+    <string name="logs_subtitle">Peristiwa kernel terbaru, terbaru lebih dulu. Log disimpan di memori dan hilang saat reboot.</string>
+    <string name="logs_reload">Muat ulang</string>
+    <string name="logs_clear">Bersihkan</string>
+    <string name="logs_empty">Tidak ada entri log.</string>
+    <string name="logs_unavailable">Log tidak tersedia.</string>
+    <string name="clear_confirm_title">Bersihkan log audit?</string>
+    <string name="clear_confirm_message">Hapus semua entri log kernel di memori? Tindakan ini tidak dapat dibatalkan.</string>
+    <string name="clear_success">Log dibersihkan</string>
+    <string name="clear_error_title">Gagal membersihkan log</string>
+
+    <string name="error_eacces">Akses ditolak: aplikasi ini bukan manager NextSU yang terautentikasi.</string>
+    <string name="error_enoent">Dukungan kernel NextSU tidak ditemukan.</string>
+    <string name="error_einval">Kernel menolak permintaan sebagai tidak valid.</string>
+    <string name="error_enosys">Kernel tidak mengimplementasikan operasi ini.</string>
+
+    <string name="setup_title">Autentikasi manager</string>
+    <string name="setup_message">NextSU hanya memercayai manager jika semua syarat ini cocok:\n\n&#8226; nama paket: com.nextsu.manager\n&#8226; terdaftar untuk UID pemanggil di /data/system/packages.list\n&#8226; penanda APK Signature Scheme v2 pertama, dipasang di kernel saat build\n\nSHA-256 sertifikat APK ini:\n%1$s\n\nBangun kernel dengan CONFIG_NEXTSU_MANAGER_CERT_SHA256 bernilai hash tersebut. APK yang sama juga harus terpasang di perangkat.\n\nModul, skrip, dan shell su dikelola lewat CLI nextsu / nextsud melalui adb atau shell root.</string>
+    <string name="cert_unavailable">sertifikat tidak tersedia</string>
+    <string name="footer_note">NextSU adalah perangkat lunak bebas berlisensi GPL-2.0. Perubahan kernel memerlukan flashing boot image yang dibangun untuk perangkat Anda.</string>
+</resources>

@@ -1,0 +1,42 @@
+# Build outputs
+build/
+build-android/
+*.o
+*.a
+*.so
+*.ko
+*.apk
+*.idsig
+*.dex
+*.class
+*.log
+nextsu_build_config.h
+nextsu_build_config.mk
+Module.symvers
+modules.order
+*.mod
+*.mod.c
+.tmp_versions/
+
+# Signing material: never commit private keys or keystores.
+manager/keys/
+*.p12
+*.jks
+*.keystore
+
+# Local artifacts and tooling scratch space
+dist/
+out/
+.toolchain/
+.android-toolchain/
+android-resource/
+android-cc
+__pycache__/
+*.pyc
+
+# Editors / OS
+.DS_Store
+*.swp
+*~
+.idea/
+.vscode/
