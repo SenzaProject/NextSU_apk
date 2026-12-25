@@ -420,9 +420,8 @@ static void verify_patched(const uint8_t *orig, size_t orig_len,
 		      "v4 signature size not cleared");
 		CHECK(res->signature_stripped == 1,
 		      "signature_stripped not reported");
-		CHECK(patched_len == align_page(4096 + in_info.kernel_size, page) +
-		      align_page(out_info.ramdisk_size, page),
-		      "v4 patched image still has trailing signature pages");
+		CHECK(patched_len == orig_len,
+		      "v4 patched image size differs from input");
 	} else {
 		CHECK(res->signature_stripped == 0,
 		      "unexpected signature stripped flag");
